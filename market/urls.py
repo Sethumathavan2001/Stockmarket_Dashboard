@@ -10,6 +10,7 @@ urlpatterns = [
     path('api/market/outlook/', index_outlook.outlook_api, name='index_outlook'),
     path('api/market/indices/<str:key>/chart/', indices.index_chart_api, name='index_chart'),
     path('api/market/stock-indices/<str:code>/', index_membership.stock_indices_api, name='stock_indices'),
+    path('api/market/index-stocks/', index_membership.index_stocks_api, name='index_stocks'),
     path('industries-by-sector/', views.industries_by_sector, name='industries_by_sector'),
     path('daily/', views.daily_data_view, name='daily_data'),
     path('5min/', views.five_min_view, name='five_min'),

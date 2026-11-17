@@ -10,8 +10,15 @@ same page; only what Refresh orders builds differs.
   3. candidates   claude_board.candidates (Live page, News, trained models) + the behaviour lists + F&O open interest spurts
   4. evidence     claude_board.gather and score (Candle Predictor, patterns, ML, News, price action, NIFTY), then the ML daily
                   forecast, open interest, the stock's sector index, all indices, global markets and Stock Behaviour
-  5. decision     see rescore(): stricter than the first version, and a stock can't be carried by the market alone
-  6. levels       the first version's stop, widened to a quarter of the stock's usual range in this session (still 0.4%-1.2%)
+  5. decision     see decide() and settle(): stricter than the first version, and a stock can't be carried by the market
+                  alone.  The last three rules come from replaying a year of 09:30 lists (2,960 paper trades, Dec 2025 -
+                  Nov 2026): a pick needs Stock Behaviour or a reliable pattern on its side, then either global markets
+                  or a third stock signal, and a stock already stretched from its previous close is left alone
+  6. levels       the first version's stop, widened to a quarter of the stock's usual range in this session and kept
+                  within 1.0%-1.2% (tighter stops were hit by noise in the replay); target 2x the stop distance
+  7. history      claude_learn: every past Claude Orders pick replayed both ways rates each new order (expected % a trade
+                  from how its side and signals did before); orders rated below zero are dropped only while a walk-forward
+                  test shows that beats taking every pick
 
 The result replaces claude_orders2.json.  Stocks are analysed by WORKERS threads; start_refresh() runs the whole thing in
 the background and progress() reports how far it is.
@@ -41,19 +48,26 @@ MIN_SCORE, MIN_AGREE, MIN_STOCK, AGAINST_MARKET = 0.4, 3, 2, 4
 REPEATS, REPEATS_A_LITTLE = 5.0, 2.0            # same edges as the Stock Behaviour page's repeat label
 TOP_BEHAVIOUR = 10
 RANGE_SHARE = 0.25             # the stop stays outside this share of the stock's usual session range
-STOP_MIN, STOP_MAX = 0.004, 0.012
+STOP_MIN, STOP_MAX = 0.010, 0.012
+REWARD = 2.0                   # target distance as a multiple of the stop distance
+STRETCHED_WITH, STRETCHED_AGAINST = 4.0, 1.0    # % from the previous close: this far the trade's way / against it is too late
 SESSION_MIN_BARS = 3           # fewer 5-minute candles than this into a session says nothing about its trend
 WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 MARKET, BEHAVIOUR, SECTOR, ALL_INDICES, GLOBAL = "Market (NIFTY)", "Stock Behaviour", "Sector index", "All indices", "Global markets"
 ML_DAILY, OPEN_INTEREST = "ML daily", "Open interest"
 BACKDROP = (MARKET, ALL_INDICES, SECTOR, GLOBAL)    # the market around the stock, not the stock itself
+CONFIRMING = (BEHAVIOUR, "Reliable patterns")       # a forecast + price action alone lost money in the replay
+BROAD_STOCK = 3                                     # without global markets on its side a pick needs this many stock signals
 
 METHOD = ("BUY / SELL needs a score of 0.4+, three agreeing signals, two of them about the stock itself and one of those a "
           "tested intraday model (Candle Predictor, patterns, ML intraday). Stock Behaviour and the stock's sector index must not disagree, and "
           "going against NIFTY needs four stock signals. A Stock Behaviour filter votes only if it repeated when tested today, "
-          "and a stock only if it beat the typical stock. Stop from the forecast's 80% range about an hour ahead, widened to a "
-          "quarter of the stock's usual session range (0.4%-1.2%); target 1.5x the stop distance.")
+          "and a stock only if it beat the typical stock. From a replay of a year of 09:30 lists (2,960 paper trades): "
+          "Stock Behaviour or a reliable pattern must be on the order's side, with global markets or a third stock signal "
+          "as well, and a stock already 4%+ from its previous close the order's way (or 1%+ against it) is left alone. Stop "
+          "from the forecast's 80% range about an hour ahead, widened to a quarter of the stock's usual session range "
+          "(1.0%-1.2%); target 2x the stop distance.")
 
 # index name in the constituent lists -> the same index on NSE's feed
 FEED_NAMES = {"NIFTY FIN SERVICE": "NIFTY FINANCIAL SERVICES", "NIFTY HEALTHCARE": "NIFTY HEALTHCARE INDEX"}
@@ -441,7 +455,8 @@ def plan_for(s, direction, usual_range):
     if usual_range:
         r = max(r, usual_range / 100 * RANGE_SHARE)
     r = min(max(r, STOP_MIN), STOP_MAX)
-    return {"stop": price * (1 - direction * r), "target": price * (1 + direction * 1.5 * r), "risk_pct": r * 100}
+    return {"stop": price * (1 - direction * r), "target": price * (1 + direction * REWARD * r), "risk_pct": r * 100,
+            "reward_pct": r * REWARD * 100}
 
 
 def decide(sig):
@@ -453,11 +468,43 @@ def decide(sig):
     stock = [x for x in agree if x["name"] not in BACKDROP]
     models = [x for x in stock if x["name"] in board.MODEL_SIGNALS]      # intraday: a next-days forecast is no reason alone
     opposed = lambda name: any(x["name"] == name and x["cred"] and x["dir"] == -d for x in sig)
+    agreed = lambda *names: any(x["name"] in names for x in agree)
     if (not d or abs(score) < MIN_SCORE or len(agree) < MIN_AGREE or len(stock) < MIN_STOCK or not models
             or opposed(BEHAVIOUR) or opposed(SECTOR) or (opposed(MARKET) and len(stock) < AGAINST_MARKET)):
         return "WATCH", score, None
-    higher = len(models) >= 2 and any(x["name"] == BEHAVIOUR for x in agree) or len(stock) >= 5
+    # the year's replay: picks without these two averaged a loss, picks with them +0.24% a trade in both half-years
+    if not agreed(*CONFIRMING) or not (agreed(GLOBAL) or len(stock) >= BROAD_STOCK):
+        return "WATCH", score, None
+    higher = agreed(GLOBAL) and len(stock) >= BROAD_STOCK        # the replay's best group: +0.3% a trade
     return ("BUY" if d > 0 else "SELL"), score, "Higher" if higher else "Medium"
+
+
+def stretched(s, direction):
+    """True when the stock has already run too far from its previous close for this trade: 4%+ its way is chasing,
+    1%+ against it is fighting the day (both lost money in the year's replay)."""
+    pdc = (s.get("levels") or {}).get("pdc")
+    if not pdc or not s.get("price"):
+        return False
+    move = (s["price"] / pdc - 1) * 100 * direction
+    return move >= STRETCHED_WITH or move < -STRETCHED_AGAINST
+
+
+def settle(s, sig, usual_range=None):
+    """The decision and levels for a stock from all its signals."""
+    decision, score, conviction = decide(sig)
+    if decision != "WATCH" and stretched(s, 1 if decision == "BUY" else -1):
+        decision, conviction = "WATCH", None
+    plan = None if decision == "WATCH" else plan_for(s, 1 if decision == "BUY" else -1, usual_range)
+    s.update(signals=sig, score=round(score, 2), decision=decision, conviction=conviction, plan=plan)
+    return s
+
+
+def order_for(s, gen):
+    """The first version's order for a pick, with this version's id and target."""
+    o = board.to_order(s, gen)
+    o["id"] = f"v2-{o['id']}"                                     # a list's ids never meet the first version's
+    o["target_pct"] = round(s["plan"]["reward_pct"], 3)
+    return o
 
 
 def rescore(s, ctx, conds, usual_range=None, oi=None):
@@ -467,11 +514,7 @@ def rescore(s, ctx, conds, usual_range=None, oi=None):
     extra = [ml_daily_signal(s), oi_signal(s, oi), _attempt("sector index", lambda: sector_signal(s, ctx))]
     if conds:
         extra.append(behaviour_signal(s["code"], conds))
-    sig = s["signals"] + [x for x in extra if x] + backdrop_signals(ctx)
-    decision, score, conviction = decide(sig)
-    plan = None if decision == "WATCH" else plan_for(s, 1 if decision == "BUY" else -1, usual_range)
-    s.update(signals=sig, score=round(score, 2), decision=decision, conviction=conviction, plan=plan)
-    return s
+    return settle(s, s["signals"] + [x for x in extra if x] + backdrop_signals(ctx), usual_range)
 
 
 # ---------------------------------------------------------------- 3. candidates + the run
@@ -537,14 +580,17 @@ def build():
     picks = sorted((s for s in scored if s.get("decision") in ("BUY", "SELL") and s.get("plan")),
                    key=lambda s: (s["decision"] != "SELL", -abs(s["score"])))     # SELL first, then BUY
     counts = {k: sum(1 for s in scored if s.get("decision") == k) for k in ("BUY", "SELL", "WATCH", "SKIP")}
-    orders = [board.to_order(s, gen) for s in picks]
-    for o in orders:
-        o["id"] = f"v2-{o['id']}"                                 # a list's ids never meet the first version's
+    orders = [order_for(s, gen) for s in picks]
     note = "" if data is not None else " Stock Behaviour data is not built, so it had no say in this list."
+    _set(step="Checking the picks against the Claude Orders history")
+    from . import claude_learn
+    orders, dropped, learnt = _attempt("history", lambda: claude_learn.apply(orders),
+                                       (orders, 0, " History unavailable, so it had no say in this list."))
+    counts["HISTORY_DROPPED"] = dropped
     return {
         "generated": gen.isoformat(),
         "session": (market or {}).get("session") or gen.date().isoformat(),
-        "source": "Signal board 2.0", "source_url": None, "method": f"{summary(ctx, market)} {METHOD}{note}",
+        "source": "Signal board 2.0", "source_url": None, "method": f"{summary(ctx, market)} {METHOD}{note}{learnt}",
         "checked": len(cands), "counts": counts,
         "market": market, "live_ok": bool(live.get("gainers") or live.get("loosers")),
         "orders": orders,

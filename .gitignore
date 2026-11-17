@@ -25,9 +25,54 @@ logs/
 # Claude's daily order recommendations (regenerated each session)
 paper_trading/claude_orders.json
 paper_trading/claude_orders2.json
+paper_trading/claude_orders_chat.json
+paper_trading/claude_chat.json
+paper_trading/claude_debate.json
 
 # Local secrets (ANTHROPIC_API_KEY ...)
 .env
 
 # Trained prediction models (regenerate with: python manage.py train_models)
 ml_models/
+
+# Claude Code local settings, commands and session files
+.claude/
+
+# More local secrets / environment files
+.env.*
+!.env.example
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.swp
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs and SQLite side files
+*.log
+db.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Test / coverage output
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Python build output
+*.egg-info/
+build/
+dist/
+
+# Django collectstatic output and uploads
+staticfiles/
+media/

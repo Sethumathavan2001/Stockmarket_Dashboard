@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Claude Orders{% if v2 %} 2.0{% endif %}</title>
+<title>{% if chat %}Claude Chat Orders{% else %}Claude Orders{% if v2 %} 2.0{% endif %}{% endif %}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
@@ -59,6 +59,19 @@
   .sym{ font-weight:700; font-size:14px; } .co{ font-size:11.5px; color:var(--text-muted); }
   .record{ display:inline-flex; gap:6px; margin:3px 0 2px; font-size:11.5px; font-weight:600; }
   .record .p{ color:#15803d; } .record .l{ color:#b91c1c; } .record.none{ color:var(--text-muted); font-weight:400; }
+  .both{ margin:3px 0 2px; font-size:11px; line-height:1.5; color:var(--text-muted); }
+  .both .on{ color:var(--text); font-weight:700; } .both .p{ color:#15803d; font-weight:600; } .both .l{ color:#b91c1c; font-weight:600; }
+  .both .exp{ font-family:'JetBrains Mono',monospace; }
+  .test{ margin:12px 16px 0; padding:10px 14px; border-radius:8px; font-size:13px; line-height:1.55; background:var(--amber-bg); color:var(--amber); }
+  .test.on{ background:var(--green-bg); color:var(--green-dark); }
+  .learn-grid{ display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px 18px; padding:12px 16px; }
+  .learn-grid h4{ margin:0 0 6px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); }
+  .learn-grid table{ font-size:12px; } .learn-grid tbody td{ padding:5px 8px; } .learn-grid thead th{ padding:6px 8px; }
+  .learn-grid .wide{ grid-column:1 / -1; }
+  .ix{ display:flex; flex-wrap:wrap; gap:3px; margin-top:5px; max-width:210px; }
+  .ix span{ font-size:10px; font-weight:600; padding:1px 6px; border-radius:4px; white-space:nowrap; background:var(--panel); color:var(--text-muted); border:1px solid var(--border); }
+  .ix span.sector{ background:var(--blue-50); color:var(--navy-800); border-color:transparent; }
+  .ix span.none{ font-weight:400; font-style:italic; }
   .pill{ display:inline-block; font-size:11px; font-weight:700; padding:2px 9px; border-radius:999px; white-space:nowrap; }
   .pill.buy{ background:var(--green-bg); color:var(--green-dark); } .pill.sell{ background:var(--red-bg); color:var(--red-dark); }
   .pill.conv{ background:var(--panel); color:var(--text-muted); border:1px solid var(--border); }
@@ -81,6 +94,31 @@
   .btn.refresh{ background:var(--navy-800); display:inline-flex; align-items:center; gap:7px; }
   .btn.refresh .spin{ width:12px; height:12px; border:2px solid rgba(255,255,255,.4); border-top-color:#fff; border-radius:50%; animation:spin .8s linear infinite; }
   @keyframes spin{ to{ transform:rotate(360deg); } }
+  /* ---------- Claude Chat Orders: the chat ---------- */
+  .chat{ margin-top:16px; border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); background:#fff; display:grid; grid-template-rows:auto 1fr auto; }
+  .chat-head{ display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; padding:12px 16px; border-bottom:1px solid var(--border); }
+  .chat-head .t{ font-size:14px; font-weight:700; display:flex; align-items:center; gap:8px; }
+  .chat-head .t i{ width:22px; height:22px; border-radius:6px; background:var(--claude); color:#fff; font-style:normal; font-size:12px; font-weight:800; display:inline-flex; align-items:center; justify-content:center; }
+  .chat-head .co{ font-size:12px; color:var(--text-muted); }
+  .chat-log{ max-height:460px; min-height:160px; overflow-y:auto; padding:14px 16px; display:flex; flex-direction:column; gap:10px; background:var(--panel); }
+  .msg{ max-width:min(780px, 92%); padding:9px 13px; border-radius:12px; font-size:13.5px; line-height:1.55; white-space:pre-wrap; word-wrap:break-word; }
+  .msg.user{ align-self:flex-end; background:var(--navy-800); color:#fff; border-bottom-right-radius:4px; }
+  .msg.assistant{ align-self:flex-start; background:#fff; border:1px solid var(--border); border-bottom-left-radius:4px; }
+  .msg.error{ align-self:flex-start; background:var(--red-bg); color:var(--red-dark); }
+  .msg .meta{ display:block; margin-top:5px; font-size:11px; opacity:.7; white-space:normal; }
+  .msg .pub{ display:inline-block; margin-top:6px; font-size:11.5px; font-weight:700; color:var(--green-dark); background:var(--green-bg); border-radius:999px; padding:2px 9px; }
+  .chat-empty{ margin:auto; text-align:center; color:var(--text-muted); font-size:13px; line-height:1.6; max-width:560px; }
+  .steps{ align-self:flex-start; max-width:min(780px, 92%); font-size:12px; color:var(--text-muted); background:#fff; border:1px dashed var(--border); border-radius:12px; padding:8px 12px; line-height:1.5; }
+  .steps .now{ color:var(--navy-800); font-weight:600; display:flex; align-items:center; gap:7px; }
+  .steps .now .spin{ width:11px; height:11px; border:2px solid var(--blue-50); border-top-color:var(--blue-600); border-radius:50%; animation:spin .8s linear infinite; }
+  .steps div{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .chat-in{ display:grid; grid-template-columns:1fr auto; gap:8px; padding:12px 16px; border-top:1px solid var(--border); }
+  .chat-in textarea{ resize:vertical; min-height:46px; max-height:200px; border:1px solid var(--border); border-radius:8px; padding:10px 12px; font:inherit; font-size:13.5px; }
+  .chat-in textarea:focus{ outline:2px solid var(--blue-50); border-color:var(--blue-600); }
+  .chat-in .btn{ align-self:end; background:var(--claude); }
+  .chips{ grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:6px; }
+  .chips button{ border:1px solid var(--border); background:#fff; border-radius:999px; padding:4px 11px; font-size:12px; color:var(--navy-800); cursor:pointer; font-family:inherit; }
+  .chips button:hover{ border-color:var(--blue-600); background:var(--blue-50); }
   .progress{ margin-top:14px; padding:10px 14px; border-radius:8px; background:var(--blue-50); color:var(--navy-800); font-size:13px; }
   .progress .track{ height:6px; border-radius:3px; background:#fff; margin-top:8px; overflow:hidden; }
   .progress .fill{ height:100%; background:var(--blue-600); transition:width .4s; }
@@ -118,7 +156,7 @@
 
 <div class="wrap">
   <div class="page-head">
-    <div class="title">Claude Orders{% if v2 %} 2.0{% endif %} <span class="tag">Intraday picks from {% if v2 %}every page: Live, Stock Behaviour, Stock Prediction, Candle Predictor, News, all indices and global markets{% else %}the signal board{% endif %} · place them in Paper Trading 2 or the real Angel One accounts</span></div>
+    <div class="title">{% if chat %}Claude Chat Orders <span class="tag">Ask Claude for a stock list in the chat · it builds the orders, you place them in Paper Trading 2 or the real Angel One accounts</span>{% else %}Claude Orders{% if v2 %} 2.0{% endif %} <span class="tag">Intraday picks from {% if v2 %}every page: Live, Stock Behaviour, Stock Prediction, Candle Predictor, News, all indices and global markets{% else %}the signal board{% endif %} · place them in Paper Trading 2 or the real Angel One accounts</span>{% endif %}</div>
     <span class="live-pill" id="livePill">—</span>
   </div>
 
@@ -128,13 +166,31 @@
       <div class="field"><label for="lev" title="Angel One intraday margin: the wallet can take positions worth up to this many times its cash">Angel intraday leverage ×</label>
         <input type="number" id="lev" min="1" max="5" step="0.5" value="5" style="width:90px"></div>
       <div class="wallets" id="wallets"></div>
-      <button class="btn refresh" id="refreshBtn" type="button" title="Re-run {% if v2 %}the 2.0 signal board{% else %}the signal board{% endif %} on current data (takes a minute or two)">↻ Refresh orders</button>
+      {% if not chat %}<button class="btn refresh" id="refreshBtn" type="button" title="Re-run {% if v2 %}the 2.0 signal board{% else %}the signal board{% endif %} on current data (takes a minute or two)">↻ Refresh orders</button>{% endif %}
       <button class="btn ghost" id="ratioBtn" type="button" aria-pressed="false" title="Reverse every order: SELL becomes BUY, BUY becomes SELL, and stop loss and target swap. Press again to undo.">Ratio</button>
       <button class="btn ghost" id="connectBtn" type="button" title="Check each account's connection and public IP, then log in to Angel One again">Connect IP</button>
       <a class="btn ghost" href="{% url 'paper_trading:page2' %}">Open Paper Trading 2 →</a>
       <a class="btn ghost" href="{% url 'paper_trading:claude_orders_history' %}" title="Every order list made, and every Vivek / Sethu trade">History →</a>
     </div>
   </div>
+{% if chat %}
+  <div class="chat" id="chatBox">
+    <div class="chat-head"><span class="t"><i>C</i>Chat with Claude</span>
+      <span class="co" id="chatInfo"></span>
+      <button class="btn ghost" id="chatClear" type="button" title="Forget the conversation (the order list stays)">Clear chat</button></div>
+    <div class="chat-log" id="chatLog" aria-live="polite"></div>
+    <form class="chat-in" id="chatForm">
+      <textarea id="chatText" rows="2" maxlength="4000" placeholder="Ask for a list, e.g. 6 SELL picks from NIFTY BANK with 5x margin for the next hour (Enter to send, Shift+Enter for a new line)" aria-label="Message to Claude"></textarea>
+      <button class="btn" id="chatSend" type="submit">Send</button>
+      <div class="chips" id="chatChips">
+        <button type="button">Best 5 BUY and 5 SELL intraday picks right now</button>
+        <button type="button">6 SELL picks from NIFTY BANK with 5x margin</button>
+        <button type="button">Short the weakest sector today - 5 stocks</button>
+        <button type="button">Check Claude Orders 2.0 and keep only its strongest picks</button>
+      </div>
+    </form>
+  </div>
+{% endif %}
   <div class="progress" id="progress" hidden><div id="progressText"></div><div class="track"><div class="fill" id="progressFill" style="width:0"></div></div></div>
   <div class="notice" id="notice" hidden></div>
   <div class="notice warn" id="ratioNote" hidden>Ratio is on: every order below is reversed from the recommendation, with stop loss and target swapped. The reasons on the right still describe the original recommendation.</div>
@@ -161,6 +217,8 @@
       <tbody id="rows"></tbody>
     </table></div>
     <div class="note">
+      {% if v2 %}Under each stock: how it did <b>bought</b> and <b>shorted</b> at the moments earlier lists picked it (every past pick
+      replayed both ways), and what the history expects of this order. Within SELL and BUY, the best record on the order's side comes first.<br>{% endif %}
       Each stock has three rows: <b>Paper Trading 2</b> (practice) and the two <b>real Angel One accounts</b>, Vivek and Sethu. Quantity,
       stop loss and target are editable per row. <b>Default quantity splits each wallet across that side's orders</b>:
       wallet × leverage ÷ number of SELL (or BUY) stocks in the list ÷ live price - leverage 1 for
@@ -168,7 +226,8 @@
       gives up to 5× intraday margin; for some stocks less, and then it refuses the order). SELL orders are listed first.
       Stop loss and target are <b>percentages from your actual fill price</b> (the ₹ under each box is where they land at
       today's live price), so the reward-to-risk holds even if the price has moved.
-      <b>Refresh</b> recommends only stocks with 5× intraday margin at Angel One.
+      {% if chat %}Claude builds this list from your chat - by default only stocks with 5× intraday margin at Angel One; it checks
+      each stock's live price before publishing.{% else %}<b>Refresh</b> recommends only stocks with 5× intraday margin at Angel One.{% endif %}
       <b>Ratio</b> reverses every order and swaps stop loss and target; a stock can be placed in only one direction per list.
       <b>Paper:</b> an Intraday market order in Paper Trading 2 with those levels, squared off at 15:20.
       <b>Angel One (real money):</b> an INTRADAY market order; once filled, a stop-loss order is placed at Angel One (it works even if
@@ -178,6 +237,19 @@
     </div>
   </div>
 </div>
+{% if v2 %}<div class="wrap" style="padding-top:0">
+  <div class="card" id="learnCard" hidden>
+    <div class="card-head"><span class="card-title">Learning from history · which stocks paid bought, which paid shorted</span><span class="co" id="learnSpan"></span></div>
+    <div id="learnTest"></div>
+    <div class="learn-grid" id="learnGrid"></div>
+    <div class="note">Every finished Claude Orders pick (both versions) is replayed on that day's 5-minute candles from Angel One twice: as
+      recommended, and reversed with stop loss and target swapped (what Ratio places). Entry at the first candle after the list, out at
+      the stop loss, the target or 15:20; each stock, side and day counts once; charges not included. The <b>rating</b> of a new pick is
+      its side's average moved by how its signals did on that side before, each pulled to the side's average when seen on few trades.
+      It is <b>tested walk-forward</b>: each day judged only on what the days before it taught. Picks rated below zero are dropped from new
+      lists only while that test shows dropping them paid. A stock's own record is shown, not used: so far it hasn't repeated on later picks.</div>
+  </div>
+</div>{% endif %}
 <div class="toast-box" id="toasts"></div>
 
 {{ state|json_script:"state-data" }}
@@ -185,7 +257,9 @@
 (() => {
 'use strict';
 const URLS = {
-  {% if v2 %}state: "{% url 'paper_trading:claude_orders2_state' %}", place: "{% url 'paper_trading:claude_orders2_place' %}",
+  {% if chat %}state: "{% url 'paper_trading:claude_orders_chat_state' %}", place: "{% url 'paper_trading:claude_orders_chat_place' %}",
+  send: "{% url 'paper_trading:claude_orders_chat_send' %}", clear: "{% url 'paper_trading:claude_orders_chat_clear' %}",
+  {% elif v2 %}state: "{% url 'paper_trading:claude_orders2_state' %}", place: "{% url 'paper_trading:claude_orders2_place' %}",
   refresh: "{% url 'paper_trading:claude_orders2_refresh' %}",{% else %}state: "{% url 'paper_trading:claude_orders_state' %}", place: "{% url 'paper_trading:claude_orders_place' %}",
   refresh: "{% url 'paper_trading:claude_orders_refresh' %}",{% endif %} wallets: "{% url 'paper_trading:claude_orders_wallets' %}",
   exit: "{% url 'paper_trading:claude_orders_exit' %}", connect: "{% url 'paper_trading:claude_orders_connect' %}",
@@ -199,7 +273,32 @@ const reversed = (o) => ({ ...o, side: o.side === 'BUY' ? 'SELL' : 'BUY', stop_p
 const orders = () => RATIO ? ST.orders.map(reversed) : ST.orders;
 // the stock's past recommendations: profit / loss counts.  Ratio reverses every trade, so profit and loss swap.
 const record = (o) => !o.record ? null : o.ratio ? { ...o.record, profit: o.record.loss, loss: o.record.profit } : o.record;
-const rank = (o) => { const r = record(o); return r ? [r.profit - r.loss, r.profit] : [0, 0]; };
+const IS_V2 = {{ v2|yesno:"true,false" }};
+const IS_CHAT = {{ chat|yesno:"true,false" }};
+const AGAIN = IS_CHAT ? 'ask Claude in the chat for a new list' : 'press Refresh orders for a fresh list';
+// 2.0: the stock bought and shorted at the moments it was picked; ranks on the side the order is placed
+const sideRec = (o) => (o.both_ways && o.both_ways[o.side] && o.both_ways[o.side].n) ? o.both_ways[o.side] : null;
+const expOf = (o) => (o.history || {}).expect || 0;
+const rank = (o) => {
+  if (IS_V2) { const t = sideRec(o); return t ? [t.profit - t.loss, t.profit, expOf(o)] : [0, 0, expOf(o)]; }
+  const r = record(o); return r ? [r.profit - r.loss, r.profit, 0] : [0, 0, 0];
+};
+const sp = (v, d = 2) => v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(d) + '%';
+function bothWaysTag(o) {
+  const w = o.both_ways || {};
+  const line = (s, word) => {
+    const t = w[s];
+    const body = t && t.n ? `<span class="p">\u2714 ${t.profit}</span> <span class="l">\u2716 ${t.loss}</span> · ${sp(t.avg)}` : 'no record';
+    return `<div class="${s === o.side ? 'on' : ''}">${word} ${body}</div>`;
+  };
+  const h = o.history;
+  const tip = 'Every earlier pick of this stock replayed both ways on 5-minute candles: bought and sold short, with the pick\'s stop loss and '
+    + 'target (swapped when reversed), out at 15:20. Profit / loss count and average % a trade; charges not included. '
+    + 'Expects: the history\'s rating of this recommendation from how its side and signals did before.';
+  return `<div class="both" title="${esc(tip)}">${line('BUY', 'Bought')}${line('SELL', 'Shorted')}`
+    + (h ? `<div>History expects <b class="exp ${h.expect > 0 ? 'up' : h.expect < 0 ? 'down' : ''}">${sp(h.expect, 3)}</b>${o.ratio ? ' (for the recommendation)' : ''}</div>` : '')
+    + '</div>';
+}
 function recordTag(o) {
   const r = record(o);
   if (!r) return '<div class="record none" title="No earlier recommendation of this stock has finished yet">No past record</div>';
@@ -208,6 +307,12 @@ function recordTag(o) {
     + `${r.profit} ended in profit, ${r.loss} in loss${r.flat ? `, ${r.flat} flat` : ''}. Replayed on 5-minute candles from the first candle after each list, `
     + 'its stop loss and target, out at 15:20. Each stock and side counts once a day. Charges not included.';
   return `<div class="record" title="${esc(tip)}"><span class="p">\u2714 ${r.profit} profit</span><span class="l">\u2716 ${r.loss} loss</span></div>`;
+}
+// the NSE indices the stock is in: broad ones grey, sector ones blue
+function indexTags(o) {
+  const ix = o.indices || [];
+  if (!ix.length) return '<div class="ix"><span class="none" title="Not in any of the NIFTY broad or sector indices tracked here">No NIFTY index</span></div>';
+  return `<div class="ix" title="NSE indices this stock is in (niftyindices.com)">${ix.map((i) => `<span class="${i.group === 'sector' ? 'sector' : ''}">${esc(i.name)}</span>`).join('')}</div>`;
 }
 const LTP = {}, EDIT = {}, MSG = {};          // EDIT["<order id>|<account>"] = {qty, stop, target}
 const $ = (id) => document.getElementById(id);
@@ -229,15 +334,16 @@ function renderMeta() {
   const g = ST.generated ? new Date(ST.generated) : null;
   $('meta').innerHTML = g
     ? `<b>${ST.orders.length} orders</b> from the ${esc(ST.source || 'signal board')}${ST.checked ? ` (${ST.checked} stocks checked${ST.seconds != null ? ` in ${ST.seconds} s` : ''})` : ''}, made ${g.toLocaleString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' })} IST.<br>${esc(ST.method || '')}`
-    : 'No recommendations yet. Press Refresh orders to build them from current data.';
+    : (IS_CHAT ? 'No orders yet. Ask Claude in the chat above to build a list.' : 'No recommendations yet. Press Refresh orders to build them from current data.');
   $('livePill').textContent = ST.live_trading ? 'Real Angel One orders: ON' : 'Real Angel One orders: OFF';
   $('livePill').className = 'live-pill' + (ST.live_trading ? ' on' : '');
   $('livePill').title = ST.live_trading ? `Real orders are enabled (${ST.max_order_value == null ? 'no order value limit' : 'max ₹' + nf.format(ST.max_order_value) + ' per order'})` : 'Set ANGEL_LIVE_TRADING=1 in .env and restart the server to allow real orders';
-  if (ST.generated && !ST.is_today) notice(`These recommendations are from ${ST.session}. Only today's recommendations can be placed - press Refresh orders for a fresh list.`, 'warn');
-  else if (ST.generated && !ST.orders.length) notice('No stock has enough agreeing signals right now - nothing to buy or sell. Try Refresh orders again later.');
+  if (ST.generated && !ST.is_today) notice(`These recommendations are from ${ST.session}. Only today's recommendations can be placed - ${AGAIN}.`, 'warn');
+  else if (ST.generated && !ST.orders.length) notice(IS_CHAT ? 'The list is empty.' : 'No stock has enough agreeing signals right now - nothing to buy or sell. Try Refresh orders again later.');
   else notice('');
   renderWallets();
   renderRefresh();
+  renderChat();
 }
 function renderWallets() {
   const card = (key, title, sub) => {
@@ -291,6 +397,7 @@ $('connectBtn').addEventListener('click', async () => {
 let wasRunning = false, pollTimer = null;
 function renderRefresh() {
   const R = ST.refresh || {}, btn = $('refreshBtn');
+  if (!btn) return;                           // Claude Chat Orders: the chat makes the list
   btn.disabled = !!R.running;
   btn.innerHTML = R.running ? '<span class="spin"></span>Refreshing…' : '↻ Refresh orders';
   $('progress').hidden = !R.running;
@@ -381,10 +488,11 @@ function accountRow(o, a, first, last) {
     const u = safe(n.url); return `<li>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n.title)}</a>` : esc(n.title)} <span class="co">· ${esc(n.source || '')}</span></li>`; }).join('')}</ul></details>` : '';
   const move = LTP[o.code] != null ? (LTP[o.code] / o.price_at - 1) * 100 : null;
   const head = first ? `
-    <td class="stock top ${side}" rowspan="3"><div class="sym">${esc(o.code.replace('.NS', ''))}</div>${recordTag(o)}<div class="co">${esc(o.name)}</div><div class="co">${esc(o.sector)}</div>
+    <td class="stock top ${side}" rowspan="3"><div class="sym">${esc(o.code.replace('.NS', ''))}</div>${IS_V2 ? bothWaysTag(o) : recordTag(o)}<div class="co">${esc(o.name)}</div><div class="co">${esc(o.sector)}</div>
       ${o.caution ? `<div class="caution" title="${esc(o.caution)}">⚠ ${esc(o.caution)} Real orders ask for your consent to the exchange's caution.</div>` : ''}
       <div class="status"><a href="${URLS.candle}?company=${encodeURIComponent(o.code)}">Candle Predictor</a></div></td>
     <td class="top" rowspan="3"><span class="pill ${side}">${o.side}</span> <span class="pill conv ${o.conviction === 'Higher' ? 'high' : ''}">${esc(o.conviction)}</span>
+      ${indexTags(o)}
       <div class="co" style="margin-top:4px">Intraday · exit by ${esc(o.square_off_by)}</div><div class="co">${o.ratio ? 'ratio' : 'rec.'} stop ${o.stop_pct.toFixed(2)}% · target ${o.target_pct.toFixed(2)}%</div>${o.ratio ? `<div class="co">Recommended: ${esc(o.rec_side)}</div>` : ''}</td>
     <td class="num top" rowspan="3">${inr(o.price_at)}<div class="co">${hm(o.price_time)}</div>
       <div style="margin-top:6px"><b>${LTP[o.code] != null ? inr(LTP[o.code]) : '—'}</b></div><div class="co ${move > 0 ? 'up' : move < 0 ? 'down' : ''}">${move != null ? (move > 0 ? '+' : '') + move.toFixed(2) + '% since' : 'live'}</div></td>` : '';
@@ -404,15 +512,47 @@ function rowsFor(o) {
   const accs = ACCOUNTS();
   return accs.map((a, i) => accountRow(o, a, i === 0, i === accs.length - 1)).join('');
 }
+function renderLearn() {
+  const L = ST.learn, card = $('learnCard');
+  if (!card) return;
+  card.hidden = !L;
+  if (!L) return;
+  $('learnSpan').textContent = L.trades ? `${L.trades} past picks over ${L.days} days (${L.from} to ${L.to})${L.one_way ? `, ${L.one_way} not yet replayed reversed` : ''}` : '';
+  const t = L.test;
+  const cell = (x) => x && x.n ? `<td class="num">${x.n}</td><td class="num">${x.win}%</td><td class="num ${x.avg > 0 ? 'up' : x.avg < 0 ? 'down' : ''}">${sp(x.avg, 3)}</td>`
+    : '<td class="num">0</td><td class="num">—</td><td class="num">—</td>';
+  const k = t.kept.n ? sp(t.kept.avg, 3) : '—';
+  $('learnTest').innerHTML = !t.days
+    ? '<div class="test">Not enough history yet to test the rating: it needs picks on at least three days.</div>'
+    : `<div class="test ${t.on ? 'on' : ''}"><b>${t.on ? 'History filter ON' : 'History filter OFF - rating only'}.</b> Walk-forward on ${t.days} later day${t.days > 1 ? 's' : ''}:
+      every pick averaged <b>${sp(t.all.avg, 3)}</b> a trade (${t.all.n} trades, ${t.all.win}% profit); the picks it rated above zero
+      <b>${k}</b> (${t.kept.n} trades${t.kept.n ? `, ${t.kept.win}% profit` : ''}).
+      ${t.on ? 'Dropping the picks rated below zero has paid, so new lists drop them.'
+        : `New lists drop nothing until that test shows a gain: ${t.need.days}+ days, ${t.need.kept}+ kept trades, ahead by ${t.need.edge.toFixed(2)}% a trade.`}</div>`;
+  const head3 = '<th class="num">Trades</th><th class="num">Profit</th><th class="num">Avg</th>';
+  const stockTable = (rows, word) => rows.length
+    ? `<table><thead><tr><th>Stock</th>${head3}</tr></thead><tbody>${rows.map((r) => `<tr><td><b>${esc(r.code.replace('.NS', ''))}</b></td>${cell(r)}</tr>`).join('')}</tbody></table>`
+    : `<div class="co">No stock has paid ${word} on 2+ trades yet.</div>`;
+  const ver = L.versions.map((r) => `<tr><td>${esc(r.version)}</td><td>${esc(r.side)}</td>${cell(r)}</tr>`).join('');
+  const sig = L.signals.filter((r) => r.BUY.n + r.SELL.n >= 5).slice(0, 14)
+    .map((r) => `<tr><td>${esc(r.signal)}</td>${cell(r.BUY)}${cell(r.SELL)}</tr>`).join('');
+  $('learnGrid').innerHTML = `
+    <div><h4>Best stocks to buy</h4>${stockTable(L.best_buy, 'bought')}</div>
+    <div><h4>Best stocks to short</h4>${stockTable(L.best_sell, 'shorted')}</div>
+    <div><h4>BUY or short, by version</h4><table><thead><tr><th>Version</th><th>Placed</th>${head3}</tr></thead><tbody>${ver}</tbody></table></div>
+    <div class="wide"><h4>Each signal's record</h4><table><thead><tr><th>Signal</th><th class="num">BUY trades</th><th class="num">Profit</th><th class="num">Avg</th>
+      <th class="num">SELL trades</th><th class="num">Profit</th><th class="num">Avg</th></tr></thead><tbody>${sig}</tbody></table></div>`;
+}
 let pendingRender = false;
 function render() {
   renderMeta();
+  renderLearn();
   if (document.activeElement && document.activeElement.closest && document.activeElement.closest('#rows input')) { pendingRender = true; return; }
   pendingRender = false;
   const list = orders();
-  // best track record first (profit minus loss, then profit); otherwise SELL before BUY as listed
+  // Place SELL rows first, then Place BUY; within each, the best track record first (profit minus loss, then profit)
   const side = (o) => o.side === 'SELL' ? 0 : 1;
-  const ordered = [...list].sort((a, b) => { const [x, y] = [rank(a), rank(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (side(a) - side(b)); });
+  const ordered = [...list].sort((a, b) => { const [x, y] = [rank(a), rank(b)]; return (side(a) - side(b)) || (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); });
   $('rows').innerHTML = ordered.map(rowsFor).join('') || '<tr><td colspan="10" class="empty">No recommendations yet.</td></tr>';
 }
 $('rows').addEventListener('focusout', () => setTimeout(() => { if (pendingRender) render(); }, 0));
@@ -466,7 +606,72 @@ function setRatio(on) {
 }
 $('ratioBtn').addEventListener('click', () => { setRatio(!RATIO); render(); });
 
-$('refreshBtn').addEventListener('click', async () => {
+
+/* ---------------- Claude Chat Orders: the chat ---------------- */
+let chatSig = '', chatWas = false, chatTimer = null;
+const chatFmt = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
+const STEP_ICON = { search: '🔎', result: '📄', tool: '📊', think: '💭', info: '•', publish: '✅', error: '⚠' };
+function renderChat() {
+  if (!IS_CHAT) return;
+  const C = ST.chat || { messages: [], job: {} }, J = C.job || {};
+  const sig = `${C.messages.length}|${J.running}|${(J.steps || []).length}|${(J.steps || []).slice(-1).map((s) => s.text).join('')}`;
+  $('chatInfo').textContent = !C.has_key ? 'No ANTHROPIC_API_KEY in .env - Claude cannot answer'
+    : `${C.model} · each reply costs a little (shown under it)`;
+  $('chatSend').disabled = !!J.running;
+  $('chatSend').textContent = J.running ? 'Working…' : 'Send';
+  $('chatClear').disabled = !!J.running;
+  if (sig !== chatSig) {
+    chatSig = sig;
+    const log = $('chatLog'), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+    const msgs = C.messages.map((m) => {
+      const when = hm(m.t);
+      const meta = m.role === 'user' ? when : `${when}${m.cost_usd ? ` · $${m.cost_usd.toFixed(3)}` : ''}`;
+      return `<div class="msg ${m.role}">${chatFmt(m.text)}${m.published ? `<br><span class="pub">✓ ${m.published} orders published below</span>` : ''}<span class="meta">${meta}</span></div>`;
+    }).join('');
+    const steps = J.running ? `<div class="steps"><div class="now"><span class="spin"></span>Claude is working…</div>${(J.steps || []).slice(-7).map((s) =>
+      `<div title="${esc(s.text)}">${STEP_ICON[s.kind] || '•'} ${esc(s.text.split('\n')[0])}</div>`).join('')}</div>` : '';
+    log.innerHTML = msgs + steps || '<div class="chat-empty">Tell Claude what to build: how many stocks, BUY or SELL, an index or sector, your style.<br>It checks this app\'s data, the Claude Orders lists and the news, then shows the orders below for you to place.<br>Nothing is placed until you press a Place button.</div>';
+    if (atEnd || J.running) log.scrollTop = log.scrollHeight;
+  }
+  if (chatWas && !J.running) {
+    const last = C.messages[C.messages.length - 1];
+    if (last && last.role === 'error') toast('Claude could not finish: ' + last.text, 'error');
+    else if (last && last.published) toast(`Claude published ${last.published} orders`, 'success');
+    Object.keys(EDIT).forEach((k) => delete EDIT[k]); Object.keys(MSG).forEach((k) => delete MSG[k]);
+    setRatio(false);
+    refreshQuotes();
+  }
+  chatWas = !!J.running;
+  clearTimeout(chatTimer);
+  if (J.running) chatTimer = setTimeout(refreshState, 2000);
+}
+async function sendChat(text) {
+  text = (text || '').trim();
+  if (!text || (ST.chat && ST.chat.job && ST.chat.job.running)) return;
+  $('chatSend').disabled = true;
+  try {
+    const r = await fetch(URLS.send, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf() }, body: JSON.stringify({ message: text }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.error || 'Could not send.', 'error'); $('chatSend').disabled = false; return; }
+    $('chatText').value = '';
+    ST.chat = d.chat;
+    renderChat();
+  } catch (e) { toast('Could not send - network error.', 'error'); $('chatSend').disabled = false; }
+}
+if (IS_CHAT) {
+  $('chatForm').addEventListener('submit', (e) => { e.preventDefault(); sendChat($('chatText').value); });
+  $('chatText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat($('chatText').value); } });
+  $('chatChips').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { $('chatText').value = b.textContent; $('chatText').focus(); } });
+  $('chatClear').addEventListener('click', async () => {
+    if (!confirm('Clear the conversation? The order list stays on the page.')) return;
+    const r = await fetch(URLS.clear, { method: 'POST', headers: { 'X-CSRFToken': csrf() } });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(d.error || 'Could not clear.', 'error'); return; }
+    ST.chat = d.chat; chatSig = ''; renderChat();
+  });
+}
+
+if ($('refreshBtn')) $('refreshBtn').addEventListener('click', async () => {
   $('refreshBtn').disabled = true;
   try {
     const r = await fetch(URLS.refresh, { method: 'POST', headers: { 'X-CSRFToken': csrf() } });

@@ -58,6 +58,23 @@
   tbody td{ padding:6px 10px; border-bottom:1px solid #EEF2F7; white-space:nowrap; }
   td.num, th.num{ text-align:right; font-family:'JetBrains Mono',monospace; }
   tbody tr.click{ cursor:pointer; } tbody tr.click:hover td{ background:var(--blue-50); }
+  .ixname{ border:none; background:none; padding:0; font:inherit; font-weight:600; color:var(--blue-600); cursor:pointer; text-decoration:underline dotted; text-underline-offset:3px; }
+  .ixname:hover{ text-decoration:underline; }
+  dialog.stocks{ width:min(860px, calc(100vw - 32px)); max-height:min(80vh, 760px); border:none; border-radius:12px; padding:0; box-shadow:0 20px 50px rgba(11,37,69,.3); color:var(--text); }
+  dialog.stocks::backdrop{ background:rgba(11,37,69,.45); }
+  dialog.stocks .d-head{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px; border-bottom:1px solid var(--border); position:sticky; top:0; background:#fff; z-index:2; }
+  dialog.stocks .d-title{ font-size:16px; font-weight:700; } dialog.stocks .d-title small{ font-size:12.5px; font-weight:500; color:var(--text-muted); margin-left:6px; }
+  dialog.stocks .d-x{ border:1px solid var(--border); background:#fff; border-radius:8px; width:32px; height:32px; font-size:18px; line-height:1; cursor:pointer; color:var(--text-muted); }
+  dialog.stocks .d-bar{ display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:10px 18px; border-bottom:1px solid var(--border); background:var(--panel); font-size:12px; color:var(--text-muted); }
+  dialog.stocks .d-bar input[type=search]{ border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:13px; font-family:inherit; width:220px; max-width:100%; }
+  dialog.stocks .d-bar label{ display:inline-flex; align-items:center; gap:5px; cursor:pointer; }
+  dialog.stocks .d-body{ overflow:auto; max-height:calc(min(80vh, 760px) - 150px); }
+  dialog.stocks .d-body td{ white-space:normal; }
+  dialog.stocks .d-msg{ padding:30px 18px; text-align:center; color:var(--text-muted); font-size:13.5px; line-height:1.6; }
+  dialog.stocks .ind{ display:inline-block; font-size:11px; padding:1px 7px; border-radius:4px; background:var(--blue-50); color:var(--navy-800); }
+  .lev5{ display:inline-block; font-size:10.5px; font-weight:800; padding:1px 6px; border-radius:4px; background:var(--green-bg); color:var(--green-dark); }
+  dialog.stocks a{ color:var(--blue-600); text-decoration:none; font-weight:700; }
+  dialog.stocks .d-foot{ padding:8px 18px 12px; font-size:11.5px; color:var(--text-muted); border-top:1px solid var(--border); }
   tbody tr.sel td{ background:var(--blue-50); font-weight:600; }
   .up{ color:var(--green-dark); } .down{ color:var(--red-dark); } .muted{ color:var(--text-muted); }
   .type{ font-size:11.5px; font-weight:600; }
@@ -107,7 +124,7 @@
   </div>
 
   <div class="card">
-    <div class="card-head"><span class="card-title" id="allTitle">All indices that day</span><span class="muted" style="font-size:12px">Lines: % from the previous close · click a row to open that index</span></div>
+    <div class="card-head"><span class="card-title" id="allTitle">All indices that day</span><span class="muted" style="font-size:12px">Lines: % from the previous close · click an index name to see its stocks, the rest of the row to open that index</span></div>
     <div class="split">
       <div class="chart sm" id="lineChart"></div>
       <div class="table-wrap"><table>
@@ -116,6 +133,17 @@
       </table></div>
     </div>
   </div>
+
+  <dialog class="stocks" id="stocksDlg" aria-labelledby="stocksTitle">
+    <div class="d-head"><div class="d-title" id="stocksTitle">—</div><button class="d-x" id="stocksClose" type="button" aria-label="Close">×</button></div>
+    <div class="d-bar" id="stocksBar" hidden>
+      <input type="search" id="stocksFind" placeholder="Search stock, company or industry" aria-label="Search the stocks in this index">
+      <label><input type="checkbox" id="stocksFive"> Only 5× intraday leverage</label>
+      <span id="stocksInd"></span>
+    </div>
+    <div class="d-body" id="stocksBody"></div>
+    <div class="d-foot" id="stocksFoot"></div>
+  </dialog>
 
   <div class="card" id="expCard">
     <div class="card-head">
@@ -136,6 +164,7 @@
 'use strict';
 const URLS = { meta: "{% url 'market:index_meta' %}", day: "{% url 'market:index_day' %}",
   exp: "{% url 'market:index_expiries' %}", update: "{% url 'market:index_update' %}" };
+const STOCKS_URL = "{% url 'market:index_stocks' %}", CANDLE_URL = "{% url 'candle_predictor_page' %}";
 const IST_SHIFT = 19800;
 const COLORS = ['#123B7A', '#E5484D', '#0EA968', '#7C3AED', '#B45309', '#0E7490', '#DB2777', '#64748B', '#2F6FED', '#65A30D', '#EA580C', '#0891B2'];
 const $ = (id) => document.getElementById(id);
@@ -244,12 +273,52 @@ function renderAll() {
   $('allRows').innerHTML = d.indices.map((row, i) => {
     const s = row.stats;
     const sw = row.key !== 'INDIAVIX' && s ? `<span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>` : '<span class="swatch"></span>';
-    if (!s) return `<tr class="click" data-key="${row.key}"><td>${sw}${esc(row.name)}</td><td colspan="6" class="muted">no candles this day</td></tr>`;
-    return `<tr class="click ${row.key === d.index ? 'sel' : ''}" data-key="${row.key}"><td>${sw}${esc(row.name)} ${row.expiry ? `<span class="badge ${row.expiry}">expiry</span>` : ''}</td>
+    const nm = `<button type="button" class="ixname" data-stocks="${esc(row.name)}" title="Show the stocks inside ${esc(row.name)}">${esc(row.name)}</button>`;
+    if (!s) return `<tr class="click" data-key="${row.key}"><td>${sw}${nm}</td><td colspan="6" class="muted">no candles this day</td></tr>`;
+    return `<tr class="click ${row.key === d.index ? 'sel' : ''}" data-key="${row.key}"><td>${sw}${nm} ${row.expiry ? `<span class="badge ${row.expiry}">expiry</span>` : ''}</td>
       <td class="num">${num(s.close)}</td><td class="num">${pct(s.change)}</td><td class="num">${pct(s.gap)}</td><td class="num">${s.range.toFixed(2)}%</td>
       <td class="num">${s.high_time} · ${s.low_time}</td><td><span class="type ${typeCls(s.type)}">${esc(s.type)}</span></td></tr>`;
   }).join('');
 }
+/* ---------------- the stocks inside an index (popup) ---------------- */
+const STOCKS = {};                              // name -> API answer, read once per page load
+let SHOWN = null;
+function drawStocks() {
+  const d = SHOWN; if (!d) return;
+  const q = $('stocksFind').value.trim().toLowerCase(), five = $('stocksFive').checked;
+  const rows = d.stocks.filter((s) => (!five || s.five_x) && (!q || [s.symbol, s.company, s.industry].join(' ').toLowerCase().includes(q)));
+  const fiveN = d.stocks.filter((s) => s.five_x).length;
+  $('stocksTitle').innerHTML = `${esc(d.name)} <small>${d.count} stocks${fiveN ? ` · ${fiveN} with 5× leverage` : ''}</small>`;
+  $('stocksBody').innerHTML = rows.length ? `<table><thead><tr><th class="num">#</th><th>Stock</th><th>Company</th><th>Industry</th><th class="num">Intraday leverage</th></tr></thead><tbody>${rows.map((s, i) => `
+    <tr><td class="num muted">${i + 1}</td>
+      <td>${s.code ? `<a href="${CANDLE_URL}?company=${encodeURIComponent(s.code)}" title="Open ${esc(s.symbol)} in the Candle Predictor">${esc(s.symbol)}</a>` : `<b>${esc(s.symbol)}</b>`}</td>
+      <td>${esc(s.company)}</td><td>${s.industry ? `<span class="ind">${esc(s.industry)}</span>` : ''}</td>
+      <td class="num">${s.five_x ? '<span class="lev5">5×</span>' : s.leverage ? s.leverage.toFixed(2).replace(/\.?0+$/, '') + '×' : '<span class="muted">—</span>'}</td></tr>`).join('')}</tbody></table>`
+    : '<div class="d-msg">No stock matches.</div>';
+}
+async function openStocks(name) {
+  const dlg = $('stocksDlg');
+  $('stocksFind').value = ''; $('stocksFive').checked = false;
+  $('stocksTitle').textContent = name; $('stocksBar').hidden = true; $('stocksFoot').textContent = '';
+  $('stocksBody').innerHTML = '<div class="d-msg">Loading the stocks…</div>';
+  if (!dlg.open) dlg.showModal();
+  try {
+    const d = STOCKS[name] || (STOCKS[name] = await (await fetch(`${STOCKS_URL}?name=${encodeURIComponent(name)}`)).json());
+    if (!dlg.open || $('stocksTitle').textContent !== name) return;          // closed, or another index opened meanwhile
+    if (!d.known) { $('stocksBody').innerHTML = `<div class="d-msg">${esc(d.reason)}</div>`; SHOWN = null; return; }
+    SHOWN = d;
+    const ind = {}; d.stocks.forEach((s) => { if (s.industry) ind[s.industry] = (ind[s.industry] || 0) + 1; });
+    $('stocksInd').textContent = Object.entries(ind).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => `${k} ${v}`).join(' · ');
+    $('stocksBar').hidden = false;
+    $('stocksFoot').textContent = `Constituents from ${d.source}${d.as_of ? ', read ' + new Date(d.as_of).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }) + ' IST' : ''}. Leverage is Angel One's intraday margin as last checked by the dashboard.`;
+    drawStocks();
+  } catch (e) { delete STOCKS[name]; $('stocksBody').innerHTML = '<div class="d-msg">The stock list could not be loaded. Try again.</div>'; }
+}
+$('stocksFind').addEventListener('input', drawStocks);
+$('stocksFive').addEventListener('change', drawStocks);
+$('stocksClose').addEventListener('click', () => $('stocksDlg').close());
+$('stocksDlg').addEventListener('click', (e) => { if (e.target === $('stocksDlg')) $('stocksDlg').close(); });   // click outside the box
+$('allRows').addEventListener('click', (e) => { const b = e.target.closest('[data-stocks]'); if (b) { e.stopImmediatePropagation(); openStocks(b.dataset.stocks); } });
 $('allRows').addEventListener('click', (e) => { const tr = e.target.closest('tr[data-key]'); if (tr && tr.dataset.key !== INDEX) selectIndex(tr.dataset.key); });
 $('prevDay').addEventListener('click', () => DAY && DAY.prev_day && loadDay(DAY.prev_day));
 $('nextDay').addEventListener('click', () => DAY && DAY.next_day && loadDay(DAY.next_day));

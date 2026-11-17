@@ -2520,13 +2520,23 @@ class ClaudeBoard2DecisionTests(TestCase):
 
     def test_needs_stock_signals_and_a_model(self):
         b = self.b
-        self.assertEqual(self.decide(("Candle forecast", 1), ("Price action", 1), (b.MARKET, 1)), "BUY")
-        self.assertEqual(self.decide(("Candle forecast", -1), (b.BEHAVIOUR, -1), (b.SECTOR, -1)), "SELL")
-        self.assertEqual(self.decide(("Candle forecast", 1), ("Price action", 1)), "WATCH")          # only two agree
+        self.assertEqual(self.decide(("Candle forecast", 1), ("Price action", 1), (b.BEHAVIOUR, 1)), "BUY")
+        self.assertEqual(self.decide(("Candle forecast", -1), (b.BEHAVIOUR, -1), (b.GLOBAL, -1, 0.5)), "SELL")
+        self.assertEqual(self.decide(("Candle forecast", 1), (b.BEHAVIOUR, 1)), "WATCH")             # only two agree
         # the market alone can't carry a stock, however many indices are up
         self.assertEqual(self.decide(("Candle forecast", 1), (b.MARKET, 1), (b.ALL_INDICES, 1), (b.GLOBAL, 1), (b.SECTOR, 1)), "WATCH")
         self.assertEqual(self.decide(("Price action", 1), (b.BEHAVIOUR, 1), (b.MARKET, 1)), "WATCH")  # no tested model
         self.assertEqual(self.decide((b.ML_DAILY, 1, 0.5), ("Price action", 1), (b.BEHAVIOUR, 1), (b.MARKET, 1)), "WATCH")  # next-days only
+
+    def test_needs_behaviour_or_a_pattern_then_the_world_or_a_third_stock_signal(self):
+        b = self.b
+        # a forecast and price action alone lost money in the year's replay, whatever the market did
+        self.assertEqual(self.decide(("Candle forecast", 1), ("Price action", 1), (b.MARKET, 1), (b.GLOBAL, 1, 0.5)), "WATCH")
+        self.assertEqual(self.decide(("Candle forecast", 1), ("ML model", 1), ("Price action", 1), (b.MARKET, 1)), "WATCH")
+        two = [("Candle forecast", 1), ("Reliable patterns", 1), (b.SECTOR, 1)]
+        self.assertEqual(self.decide(*two), "WATCH")                                # confirmed, but neither world nor a third
+        self.assertEqual(self.decide(*two, (b.GLOBAL, 1, 0.5)), "BUY")
+        self.assertEqual(self.decide(*two, ("Price action", 1)), "BUY")
 
     def test_behaviour_or_sector_against_it_stops_the_order(self):
         b = self.b
@@ -2537,23 +2547,48 @@ class ClaudeBoard2DecisionTests(TestCase):
 
     def test_against_nifty_takes_four_stock_signals(self):
         b = self.b
-        three = [("Candle forecast", 1), ("ML model", 1), ("Price action", 1), (b.SECTOR, 1)]
+        three = [("Candle forecast", 1), ("Reliable patterns", 1), ("Price action", 1), (b.SECTOR, 1)]
         self.assertEqual(self.decide(*three, (b.MARKET, -1)), "WATCH")
-        self.assertEqual(self.decide(*three, ("Reliable patterns", 1), (b.MARKET, -1)), "BUY")
+        self.assertEqual(self.decide(*three, (b.BEHAVIOUR, 1), (b.MARKET, -1)), "BUY")
 
-    def test_conviction_wants_two_models_and_behaviour(self):
+    def test_conviction_wants_the_world_and_three_stock_signals(self):
         b = self.b
-        medium = b.decide([signal("Candle forecast", 1), signal("ML model", 1), signal(b.MARKET, 1)])
-        higher = b.decide([signal("Candle forecast", 1), signal("ML model", 1), signal(b.BEHAVIOUR, 1)])
+        three = [signal("Candle forecast", 1), signal("Price action", 1), signal(b.BEHAVIOUR, 1)]
+        medium, higher = b.decide(three), b.decide(three + [signal(b.GLOBAL, 1, 0.5)])
         self.assertEqual((medium[2], higher[2]), ("Medium", "Higher"))
 
     def test_stop_is_widened_by_the_usual_session_range_within_the_limits(self):
         s = {"price": 100.0, "forecast": {"band": [[0, 99.7, 100.3]]}}
-        self.assertAlmostEqual(self.b.plan_for(s, 1, None)["risk_pct"], 0.4)                 # floor
-        self.assertAlmostEqual(self.b.plan_for(s, 1, 3.0)["risk_pct"], 0.75)                 # a quarter of 3%
+        self.assertAlmostEqual(self.b.plan_for(s, 1, None)["risk_pct"], 1.0)                 # floor
+        self.assertAlmostEqual(self.b.plan_for(s, 1, 4.4)["risk_pct"], 1.1)                  # a quarter of 4.4%
         self.assertAlmostEqual(self.b.plan_for(s, -1, 20.0)["risk_pct"], 1.2)                # ceiling
-        self.assertLess(self.b.plan_for(s, -1, 3.0)["target"], 100)
+        plan = self.b.plan_for(s, -1, 4.4)
+        self.assertAlmostEqual(plan["target"], 100 * (1 - 0.022))                            # 2x the stop distance
+        self.assertAlmostEqual(plan["reward_pct"], 2.2)
         self.assertIsNone(self.b.plan_for({"price": 100.0}, 1, 3.0))
+
+    def test_a_stretched_stock_is_left_alone(self):
+        b = self.b
+        stock = lambda price: {"price": price, "levels": {"pdc": 100.0}, "forecast": {"band": [[0, price * 0.99, price * 1.01]]}}
+        self.assertFalse(b.stretched(stock(103.9), 1))
+        self.assertTrue(b.stretched(stock(104.0), 1))                # 4% up already: buying is chasing
+        self.assertTrue(b.stretched(stock(96.0), -1))
+        self.assertFalse(b.stretched(stock(99.1), 1))
+        self.assertTrue(b.stretched(stock(98.9), 1))                 # more than 1% down: buying fights the day
+        self.assertFalse(b.stretched({"price": 104.0}, 1))           # no previous close: nothing to measure
+        sig = [signal("Candle forecast", 1), signal("Price action", 1), signal(b.BEHAVIOUR, 1)]
+        self.assertEqual(b.settle(stock(102.0), list(sig))["decision"], "BUY")
+        late = b.settle(stock(105.0), list(sig))
+        self.assertEqual((late["decision"], late["plan"], late["conviction"]), ("WATCH", None, None))
+
+    def test_the_order_carries_this_versions_id_and_target(self):
+        b = self.b
+        s = b.settle({"code": "A.NS", "name": "A", "sector": "", "asof": "2026-11-16T09:25:00+05:30", "price": 100.0,
+                      "levels": {"pdc": 99.5}, "forecast": {"band": [[0, 99.0, 101.0]]}},
+                     [signal("Candle forecast", -1), signal("Price action", -1), signal(b.BEHAVIOUR, -1)])
+        o = b.order_for(s, datetime(2026, 11, 16, 9, 30))
+        self.assertEqual((o["id"], o["side"], o["stop_pct"], o["target_pct"]), ("v2-20261116-0930-A-SELL", "SELL", 1.0, 2.0))
+        self.assertEqual((o["stop"], o["target"]), (101.0, 98.0))
 
 
 class ClaudeBoard2TodayTests(TestCase):
@@ -2844,7 +2879,7 @@ class ClaudeOrders2PageTests(ClaudeOrdersTests):
         def gathered(code, why):
             return {"code": code, "name": "Test Co", "sector": "Technology", "why": why, "price": 100.0, "asof": "2026-11-05T10:00:00+05:30",
                     "forecast": {"band": [[0, 99.0, 101.0]], "news_items": []}, "decision": "BUY", "conviction": "Medium", "score": 1,
-                    "signals": [signal("Candle forecast", 1), signal("ML model", 1), signal("Price action", 1)]}
+                    "signals": [signal("Candle forecast", 1), signal("Reliable patterns", 1), signal("Price action", 1)]}
 
         ctx = {"day": svc.today_ist(), "weekday": 3, "session": "morning", "indices": {}, "session_move": None, "expiry": {},
                "breadth": {"dir": 1, "up": 8, "down": 1, "total": 10, "vix_pct": 1.0},
@@ -2861,6 +2896,7 @@ class ClaudeOrders2PageTests(ClaudeOrdersTests):
         self.assertTrue(order["id"].startswith("v2-") and order["id"].endswith("-TST-BUY"))
         for key in ("code", "side", "conviction", "price_at", "stop", "target", "stop_pct", "target_pct", "reasons", "news", "square_off_by"):
             self.assertIn(key, order)
+        self.assertEqual((order["stop_pct"], order["target_pct"]), (1.0, 2.0))                      # target 2x the stop
         self.assertIn("Stock Behaviour data is not built", out["method"])
 
 
@@ -3135,3 +3171,467 @@ class ClaudeRecordTests(TestCase):
              mock.patch("paper_trading.surveillance.nse_lists", return_value={}):
             st = self.client.get(reverse("paper_trading:claude_orders_state")).json()
         self.assertEqual(st["orders"][0]["record"]["profit"], 1)
+
+
+class ClaudeLearnTests(TestCase):
+    """Claude Orders 2.0 learning from history (claude_learn.py): picks replayed both ways, the walk-forward test."""
+
+    setUp, at, bars, save_list, candles = (ClaudeRecordTests.setUp, ClaudeRecordTests.at, ClaudeRecordTests.bars,
+                                           ClaudeRecordTests.save_list, ClaudeRecordTests.candles)
+
+    def test_reverse_is_the_other_side_with_levels_swapped(self):
+        up = self.bars((100, 100.5, 99.8, 100.4), (100.4, 101.6, 100.2, 101.2))
+        res = self.r.score({"side": "BUY", "stop_pct": 1.0, "target_pct": 1.5}, up)
+        self.assertEqual((res["result"], res["how"]), ("profit", "target"))
+        self.assertEqual(res["reverse"], self.r.outcome("SELL", up, 1.5, 1.0))
+        self.assertEqual((res["reverse"]["result"], res["reverse"]["how"]), ("loss", "stop loss"))
+
+    def test_update_replays_old_scores_again_for_the_reverse(self):
+        self.save_list("10:24", ("TST.NS", "BUY"))
+        self.r._save({"1024-TST.NS-BUY": {"result": "loss", "pct": -1.0}})                 # scored before the reverse
+        with mock.patch.object(self.r._time, "sleep"):
+            self.assertEqual(self.r.update(self.at("16:00"), candles=self.candles)["scored"], 1)
+        res = self.r.load()["1024-TST.NS-BUY"]
+        self.assertEqual((res["result"], res["reverse"]["result"]), ("profit", "loss"))
+        with mock.patch.object(self.r._time, "sleep"):
+            self.assertEqual(self.r.update(self.at("16:00"), candles=self.candles)["scored"], 0)
+
+    def test_stock_record_both_ways(self):
+        from . import claude_learn as L
+        day = self.day
+        data = [{"day": day, "code": "A", "side": "BUY", "version": "2.0", "signals": [],
+                 "as": {"pct": 1.0}, "rev": {"pct": -0.5}},
+                {"day": day, "code": "A", "side": "SELL", "version": "2.0", "signals": [],             # same day, already counted
+                 "as": {"pct": 0.5}, "rev": {"pct": -1.0}},
+                {"day": day + timedelta(days=1), "code": "A", "side": "SELL", "version": "1", "signals": [],
+                 "as": {"pct": 0.8}, "rev": None}]
+        t = L.stocks(data)["A"]
+        self.assertEqual((t["BUY"]["n"], t["BUY"]["profit"], t["BUY"]["loss"]), (1, 1, 0))
+        self.assertEqual((t["SELL"]["n"], t["SELL"]["profit"], t["SELL"]["loss"], t["SELL"]["avg"]), (2, 1, 1, 0.15))
+
+    def days_of(self, n, good=1.0, bad=-1.0):
+        """n days, each with four BUYs on a signal that paid and four on one that lost."""
+        out = []
+        for i in range(n):
+            d = self.day + timedelta(days=i)
+            out += [{"day": d, "code": f"G{j}", "side": "BUY", "version": "2.0", "signals": ["Good"], "as": {"pct": good}, "rev": None} for j in range(4)]
+            out += [{"day": d, "code": f"B{j}", "side": "BUY", "version": "2.0", "signals": ["Bad"], "as": {"pct": bad}, "rev": None} for j in range(4)]
+        return out
+
+    def test_walk_forward_switches_on_only_after_enough_days_ahead(self):
+        from . import claude_learn as L
+        long = L.walk_forward(self.days_of(12))
+        self.assertEqual((long["days"], long["all"]["avg"], long["kept"]["avg"], long["kept"]["n"], long["on"]), (10, 0.0, 1.0, 40, True))
+        short = L.walk_forward(self.days_of(6))
+        self.assertEqual((short["days"], short["kept"]["avg"], short["on"]), (4, 1.0, False))
+        same = L.walk_forward(self.days_of(12, good=0.2, bad=0.2))                       # nothing to tell apart
+        self.assertFalse(same["on"])
+
+    def test_learns_only_from_earlier_days(self):
+        from . import claude_learn as L
+        flip = self.days_of(3) + self.days_of(1, good=-1.0, bad=1.0)
+        for r in flip[-8:]:
+            r["day"] = self.day + timedelta(days=3)
+        t = L.walk_forward(flip)
+        self.assertEqual(t["per_day"][-1]["kept"]["avg"], -1.0)          # day 4 judged on days 1-3, where Good paid
+
+    def summ(self, on):
+        from . import claude_learn as L
+        data = self.days_of(12)
+        test = L.walk_forward(data)
+        test["on"] = on
+        return {"stats": L.fit(data), "test": test, "stocks": {}}
+
+    def order(self, code, side, signal):
+        return {"id": f"v2-{code}", "code": code, "side": side, "reasons": [{"signal": signal, "detail": ""}]}
+
+    def test_apply_drops_picks_rated_below_zero_only_when_the_test_is_on(self):
+        from . import claude_learn as L
+        orders = lambda: [self.order("X", "BUY", "Bad"), self.order("Y", "BUY", "Good"), self.order("Z", "SELL", "Good")]
+        with mock.patch.object(L, "summary", return_value=self.summ(False)):
+            kept, dropped, note = L.apply(orders())
+        self.assertEqual(([o["code"] for o in kept], dropped), (["X", "Y", "Z"], 0))
+        self.assertIn("drops none", note)
+        self.assertLess(kept[0]["history"]["expect"], 0)
+        self.assertGreater(kept[1]["history"]["expect"], 0)
+        with mock.patch.object(L, "summary", return_value=self.summ(True)):
+            kept, dropped, note = L.apply(orders())
+        self.assertEqual(([o["code"] for o in kept], dropped), (["Y"], 2))           # Z: no SELL history, rated 0
+        self.assertIn("dropped 2", note)
+
+    def test_v2_state_carries_the_history(self):
+        self.save_list("10:24", ("TST", "BUY"))
+        self.r._save({"1024-TST-BUY": {"result": "profit", "pct": 1.2, "reverse": {"result": "loss", "pct": -1.0}}})
+        from . import claude_orders
+        order = {"id": "v2-x", "code": "TST", "side": "SELL", "stop_pct": 1.0, "target_pct": 1.5, "stop": 101.0, "target": 98.5, "reasons": []}
+        with mock.patch.object(claude_orders, "load_orders", return_value={"orders": [order], "session": None, "generated": None}), \
+             mock.patch("paper_trading.surveillance.nse_lists", return_value={}):
+            st = self.client.get(reverse("paper_trading:claude_orders2_state")).json()
+        o = st["orders"][0]
+        self.assertEqual((o["both_ways"]["BUY"]["profit"], o["both_ways"]["SELL"]["loss"]), (1, 1))
+        self.assertIn("expect", o["history"])
+        self.assertEqual((st["learn"]["trades"], st["learn"]["test"]["days"]), (1, 0))
+        self.assertNotIn("stats", st["learn"])
+
+    def test_state_carries_the_stock_indices(self):
+        from . import claude_orders
+        order = {"id": "x", "code": "HDFCBANK.NS", "side": "SELL", "stop_pct": 1.0, "target_pct": 1.5, "stop": 101.0, "target": 98.5, "reasons": []}
+        lists = {"as_of": "2026-11-14T08:00:00+05:30", "members": {"NIFTY 50": ["HDFCBANK"], "NIFTY BANK": ["HDFCBANK"]}, "failed": []}
+        with mock.patch.object(claude_orders, "load_orders", return_value={"orders": [order], "session": None, "generated": None}), \
+             mock.patch("paper_trading.surveillance.nse_lists", return_value={}), \
+             mock.patch("market.index_membership.constituents", return_value=lists):
+            st = self.client.get(reverse("paper_trading:claude_orders_state")).json()
+        self.assertEqual(st["orders"][0]["indices"], [{"name": "NIFTY 50", "group": "broad"}, {"name": "NIFTY BANK", "group": "sector"}])
+        with mock.patch.object(claude_orders, "load_orders", return_value={"orders": [order], "session": None, "generated": None}), \
+             mock.patch("paper_trading.surveillance.nse_lists", return_value={}), \
+             mock.patch("market.index_membership.constituents", side_effect=OSError("offline")):
+            st = self.client.get(reverse("paper_trading:claude_orders_state")).json()
+        self.assertEqual(st["orders"][0]["indices"], [])
+
+
+class ClaudeChatTests(BaseCase):
+    """Claude Chat Orders: Claude builds the list in a chat; the page places it like the other Claude Orders pages."""
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        from pathlib import Path
+        from . import claude_chat
+        self.chat = claude_chat
+        d = Path(tempfile.mkdtemp())
+        for name, path in (("ORDERS_FILE", d / "claude_orders_chat.json"), ("CHAT_FILE", d / "claude_chat.json")):
+            p = mock.patch.object(claude_chat, name, path)
+            p.start()
+            self.addCleanup(p.stop)
+        for target, kw in (("paper_trading.surveillance.nse_lists", {"return_value": {}}),
+                           ("paper_trading.claude_chat.tools.get_live_quote", {"return_value": {"ltp": 100.0}}),
+                           ("market.index_membership.constituents", {"side_effect": OSError("offline")})):
+            p = mock.patch(target, **kw)
+            p.start()
+            self.addCleanup(p.stop)
+        svc.add_to_wallet(svc.get_account(2), "100000")
+
+    def order(self, **over):
+        return {"company_code": "TST", "side": "BUY", "conviction": "Medium", "stop_loss": 99.0, "target": 101.5,
+                "reasons": [{"signal": "VWAP", "detail": "holding above VWAP 99.6"}], **over}
+
+    def sync(self):
+        """Run the background answer in this thread."""
+        class Now:
+            def __init__(self, target, args, **kw):
+                self.go = lambda: target(*args)
+
+            def start(self):
+                self.go()
+        return mock.patch.object(self.chat.threading, "Thread", Now)
+
+    def test_a_published_list_is_checked_against_the_live_price(self):
+        n, errors = self.chat.publish({"summary": "x", "orders": [self.order(stop_loss=100.5)]})
+        self.assertEqual(n, 0)
+        self.assertIn("a BUY needs stop_loss < price (100.0) < target", errors[0])
+        n, errors = self.chat.publish({"summary": "x", "orders": [self.order(stop_loss=90.0)]})
+        self.assertIn("keep the stop", errors[0])                       # 10% is no intraday stop
+        n, errors = self.chat.publish({"summary": "x", "orders": [self.order(), self.order()]})
+        self.assertIn("listed twice", errors[0])
+        self.assertFalse(self.chat.ORDERS_FILE.exists())
+
+    def test_a_good_list_is_saved_in_the_claude_orders_format(self):
+        n, errors = self.chat.publish({"summary": "Two ideas", "orders": [
+            self.order(), self.order(company_code="OTH", side="SELL", stop_loss=100.8, target=98.8)]})
+        self.assertEqual((n, errors), (2, []))
+        data = self.chat.claude_orders.load_orders(self.chat.ORDERS_FILE)
+        self.assertEqual(data["session"], svc.today_ist().isoformat())
+        self.assertEqual(data["counts"], {"BUY": 1, "SELL": 1})
+        buy = next(o for o in data["orders"] if o["side"] == "BUY")
+        self.assertTrue(buy["id"].startswith("chat-") and buy["id"].endswith("-TST-BUY"))
+        self.assertEqual((buy["price_at"], buy["stop_pct"], buy["target_pct"], buy["product"]), (100.0, 1.0, 1.5, "INTRADAY"))
+        # "add" keeps the rest of today's list, replacing the same stock and side
+        self.chat.publish({"summary": "more", "mode": "add", "orders": [self.order(target=102.0)]})
+        data = self.chat.claude_orders.load_orders(self.chat.ORDERS_FILE)
+        self.assertEqual(sorted((o["code"], o["target"]) for o in data["orders"]), [("OTH", 98.8), ("TST", 102.0)])
+
+    def test_placing_from_the_chat_list(self):
+        self.chat.publish({"summary": "x", "orders": [self.order()]})
+        rec = self.chat.claude_orders.load_orders(self.chat.ORDERS_FILE)["orders"][0]
+        with mock.patch.object(svc, "get_market_status", return_value="OPEN"), \
+             mock.patch.object(svc, "fetch_live_today", return_value=live_frame(1, close=100.2)):
+            r = self.post(reverse("paper_trading:claude_orders_chat_place"), {"id": rec["id"], "quantity": 5})
+        self.assertEqual(r.status_code, 200, r.content)
+        o = PaperOrder.objects.get()
+        self.assertEqual((o.account.owner_key, o.side, o.quantity, o.reason), ("book:2", "BUY", 5, "claude"))
+
+    def test_page_and_menu(self):
+        page = self.client.get(reverse("paper_trading:claude_orders_chat"))
+        self.assertContains(page, "<title>Claude Chat Orders</title>")
+        self.assertContains(page, reverse("paper_trading:claude_orders_chat_send"))
+        self.assertNotContains(page, 'id="refreshBtn"')
+        html = page.content.decode()
+        self.assertIn('class="active"><b>Claude Chat Orders', html)
+        self.assertNotIn('class="active"><b>Claude Orders<', html)
+        st = self.client.get(reverse("paper_trading:claude_orders_chat_state")).json()
+        self.assertEqual((st["orders"], st["chat"]["messages"], st["chat"]["job"]["running"]), ([], [], False))
+
+    def test_a_message_gets_claudes_answer(self):
+        with self.sync(), mock.patch.object(self.chat.agent, "has_credentials", return_value=True), \
+             mock.patch.object(self.chat, "converse", return_value=("Published 2 SELL ideas.", 2)) as conv:
+            r = self.post(reverse("paper_trading:claude_orders_chat_send"), {"message": "2 shorts please"})
+        self.assertEqual(r.status_code, 202, r.content)
+        sent = conv.call_args[0][1]
+        self.assertEqual(sent[-1]["role"], "user")
+        self.assertIn("2 shorts please", sent[-1]["content"])
+        self.assertIn("no order list for today", sent[-1]["content"])
+        msgs = self.chat.load_chat()["messages"]
+        self.assertEqual([(m["role"], m["text"]) for m in msgs], [("user", "2 shorts please"), ("assistant", "Published 2 SELL ideas.")])
+        self.assertEqual(msgs[1]["published"], 2)
+        # the next message carries the conversation so far
+        with self.sync(), mock.patch.object(self.chat.agent, "has_credentials", return_value=True), \
+             mock.patch.object(self.chat, "converse", return_value=("ok", 0)) as conv:
+            self.post(reverse("paper_trading:claude_orders_chat_send"), {"message": "now longs"})
+        self.assertEqual([m["role"] for m in conv.call_args[0][1]], ["user", "assistant", "user"])
+
+    def test_no_api_key_is_reported_in_the_chat(self):
+        with self.sync(), mock.patch.object(self.chat.agent, "has_credentials", return_value=False):
+            self.post(reverse("paper_trading:claude_orders_chat_send"), {"message": "hi"})
+        last = self.chat.load_chat()["messages"][-1]
+        self.assertEqual(last["role"], "error")
+        self.assertIn("ANTHROPIC_API_KEY", last["text"])
+        self.assertFalse(self.chat.chat_state()["job"]["running"])
+
+    def test_empty_message_busy_and_clear(self):
+        self.assertEqual(self.post(reverse("paper_trading:claude_orders_chat_send"), {"message": " "}).status_code, 400)
+        self.chat._job["running"] = True
+        try:
+            self.assertEqual(self.post(reverse("paper_trading:claude_orders_chat_send"), {"message": "x"}).status_code, 409)
+            self.assertEqual(self.client.post(reverse("paper_trading:claude_orders_chat_clear")).status_code, 409)
+        finally:
+            self.chat._job["running"] = False
+        self.chat._add_message("user", "hello")
+        r = self.client.post(reverse("paper_trading:claude_orders_chat_clear"))
+        self.assertEqual(r.json()["chat"]["messages"], [])
+
+
+class ClaudeDebateTests(BaseCase):
+    """Claude Debate Orders: a Bull and a Bear agent argue over the Live page's stocks, a Judge agent publishes the orders."""
+
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        import types
+        from pathlib import Path
+        from . import claude_chat, claude_debate
+        self.deb, self.chat, self.ns = claude_debate, claude_chat, types.SimpleNamespace
+        d = Path(tempfile.mkdtemp())
+        for mod, name, path in ((claude_chat, "ORDERS_FILE", d / "claude_orders_chat.json"), (claude_chat, "CHAT_FILE", d / "claude_chat.json"),
+                                (claude_debate, "DEBATE_FILE", d / "claude_debate.json")):
+            p = mock.patch.object(mod, name, path)
+            p.start()
+            self.addCleanup(p.stop)
+        self.sent = []                                           # (system, messages, tool names) of every model call
+        self.script = {claude_debate.BULL: [], claude_debate.BEAR: [], claude_debate.JUDGE: []}
+        test = self
+
+        class Stream:
+            def __init__(self, **kw):
+                test.sent.append((kw["system"], json.loads(json.dumps(kw["messages"], default=lambda o: vars(o))),
+                                  [t["name"] for t in kw["tools"]]))
+                self.reply = test.script[kw["system"]].pop(0)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def __iter__(self):
+                return iter(())
+
+            def get_final_message(self):
+                usage = test.ns(input_tokens=1000, output_tokens=500, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+                return test.ns(content=self.reply, stop_reason="tool_use" if any(b.type == "tool_use" for b in self.reply) else "end_turn",
+                               usage=usage, model="claude-opus-5-5")
+
+        client = self.ns(beta=self.ns(messages=self.ns(stream=lambda **kw: Stream(**kw))))
+
+        class Day:
+            def __init__(self):
+                self.now = datetime.now(svc.IST).replace(microsecond=0)
+                self.codes = ["TST", "OTH"]
+                self.why = {"TST": ["Live: top gainer +2.10%"], "OTH": ["Live: top loser -1.80%"]}
+                self.info = {c.code: c for c in Company.objects.all()}
+                self.summary = "Read for Tuesday, Morning session."
+
+            def table(self):
+                return "TST |  | top gainer +2.10%\nOTH |  | top loser -1.80%"
+
+            def signal_board(self, company_code):
+                return {"code": company_code, "board_decision": "WATCH", "signals": []}
+
+            def backdrop(self):
+                return {}
+
+            live_page = backdrop
+
+        class Now:                                               # the two sides one after the other, in this thread
+            def __init__(self, target, args=(), **kw):
+                self.go = lambda: target(*args)
+
+            def start(self):
+                self.go()
+
+            def join(self):
+                pass
+
+        for target, name, kw in ((claude_debate.agent, "_client", {"return_value": client}),
+                                 (claude_debate.agent, "has_credentials", {"return_value": True}),
+                                 (claude_debate, "Day", {"new": Day}),
+                                 (claude_debate.threading, "Thread", {"new": Now})):
+            p = mock.patch.object(target, name, **kw)
+            p.start()
+            self.addCleanup(p.stop)
+        for target, kw in (("paper_trading.surveillance.nse_lists", {"return_value": {}}),
+                           ("paper_trading.claude_chat.tools.get_live_quote", {"return_value": {"ltp": 100.0}}),
+                           ("market.index_membership.constituents", {"side_effect": OSError("offline")})):
+            p = mock.patch(target, **kw)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def use(self, name, **inp):
+        self.uses = getattr(self, "uses", 0) + 1
+        return self.ns(type="tool_use", id=f"tu{self.uses}", name=name, input=inp)
+
+    def case(self, code, stop, target):
+        return {"company_code": code, "thesis": f"{code} thesis", "evidence": ["above VWAP 99.6", "PDH 99.8 broken"],
+                "stop_loss": stop, "target": target, "confidence": 7}
+
+    def full_script(self):
+        B, R, J = self.deb.BULL, self.deb.BEAR, self.deb.JUDGE
+        self.script[B] += [
+            [self.use("get_signal_board", company_code="TST")],
+            [self.use("submit_cases", cases=[self.case("TST", 99.0, 102.0)])],
+            [self.use("submit_rebuttals", rebuttals=[{"company_code": "OTH", "position": "weaken", "argument": "OTH short is late",
+                                                     "key_risk": "bounce from 99"}])],
+            [self.use("submit_defence", replies=[{"company_code": "TST", "stance": "stand", "reply": "VWAP still holds"}])]]
+        self.script[R] += [
+            [self.use("submit_cases", cases=[self.case("OTH", 101.0, 98.0)])],
+            [self.use("submit_rebuttals", rebuttals=[{"company_code": "TST", "position": "reject", "argument": "TST is stretched",
+                                                     "key_risk": "gap fill"}])],
+            [self.use("submit_defence", replies=[{"company_code": "OTH", "stance": "withdraw", "reply": "the Bull is right"}])]]
+        self.script[J] += [[self.use("submit_verdicts", summary="Bull took TST; OTH dropped.", verdicts=[
+            {"company_code": "TST", "decision": "BUY", "winner": "bull", "conviction": "Medium", "stop_loss": 99.0, "target": 102.0,
+             "reasoning": "The VWAP point survived.", "reasons": [{"signal": "VWAP", "detail": "holding above 99.6"}]},
+            {"company_code": "OTH", "decision": "NO_TRADE", "winner": "none", "conviction": "Low", "stop_loss": None, "target": None,
+             "reasoning": "The Bear withdrew.", "reasons": []}])]]
+
+    def test_a_debate_runs_four_rounds_and_publishes_the_judges_orders(self):
+        self.full_script()
+        r = self.post(reverse("paper_trading:claude_orders_debate_start"), {"count": 3, "focus": "next hour only"})
+        self.assertEqual(r.status_code, 202, r.content)
+        self.assertIsNone(self.deb._job["error"])
+        rec = self.deb.load_debate()
+        self.assertEqual((rec["published"], rec["count"], rec["focus"], rec["live_count"]), (1, 3, "next hour only", 2))
+        by = {s["code"]: s for s in rec["stocks"]}
+        self.assertEqual(by["TST"]["bull_case"]["side"], "BUY")
+        self.assertEqual((by["TST"]["bear_attack"]["position"], by["TST"]["bull_defence"]["stance"]), ("reject", "stand"))
+        self.assertEqual((by["OTH"]["bull_attack"]["position"], by["OTH"]["bear_defence"]["stance"]), ("weaken", "withdraw"))
+        self.assertEqual((by["TST"]["verdict"]["decision"], by["OTH"]["verdict"]["decision"]), ("BUY", "NO_TRADE"))
+        self.assertEqual(sorted(rec["agents"]), ["Bear", "Bull", "Judge"])
+        self.assertEqual(rec["agents"]["Bull"]["data_calls"], 1)
+        # the order is on the Claude Chat Orders list, in the Claude Orders format
+        data = self.chat.claude_orders.load_orders(self.chat.ORDERS_FILE)
+        self.assertEqual(data["source"], self.deb.SOURCE)
+        o, = data["orders"]
+        self.assertEqual((o["code"], o["side"], o["stop"], o["target"], o["conviction"]), ("TST", "BUY", 99.0, 102.0, "Medium"))
+        self.assertEqual(o["reasons"][0], {"signal": "Judge: Bull won the debate", "detail": "The VWAP point survived."})
+        self.assertEqual(self.chat.load_chat()["messages"][-1]["published"], 1)
+        # every agent had the product's tools; each round's task carried the other side's words
+        system, messages, names = self.sent[0]
+        for name in ("web_search", "get_signal_board", "get_live_quote", "get_market_backdrop", "get_claude_orders", "submit_cases"):
+            self.assertIn(name, names)
+        first = messages[0]["content"][-1]["text"]
+        self.assertIn("TST |  | top gainer", first)
+        self.assertIn("next hour only", first)
+        bull = [m for s, m, _ in self.sent if s == self.deb.BULL][-1]
+        rounds = [m["content"] for m in bull if m["role"] == "user"]
+        self.assertEqual(rounds[2][0]["content"], "Recorded.")                 # the accepted cases, then round 2's task
+        self.assertIn("OTH thesis", rounds[2][-1]["text"])
+        self.assertIn("TST is stretched", rounds[3][-1]["text"])
+        judge = [m for s, m, _ in self.sent if s == self.deb.JUDGE][0][0]["content"][-1]["text"]
+        for words in ("TST thesis", "BEAR ATTACK: REJECT. TST is stretched", "BULL DEFENCE: STAND. VWAP still holds", "BEAR DEFENCE: WITHDRAW"):
+            self.assertIn(words, judge)
+        # and the page shows it
+        st = self.client.get(reverse("paper_trading:claude_orders_debate_state")).json()
+        self.assertEqual((st["job"]["running"], st["in_progress"], st["debate"]["published"]), (False, False, 1))
+
+    def test_answers_that_fail_the_checks_go_back_to_the_agent(self):
+        self.full_script()
+        B, J = self.deb.BULL, self.deb.JUDGE
+        self.script[B].insert(1, [self.use("submit_cases", cases=[self.case("NOPE", 99.0, 102.0), self.case("TST", 102.0, 99.0)])])
+        good = self.script[J][0][0].input
+        self.script[J].insert(0, [self.use("submit_verdicts", summary=good["summary"], verdicts=[
+            {**good["verdicts"][0], "stop_loss": 100.5}, good["verdicts"][1]])])          # stop above the live price 100
+        self.post(reverse("paper_trading:claude_orders_debate_start"), {"count": 3})
+        self.assertIsNone(self.deb._job["error"])
+        bull = [m for s, m, _ in self.sent if s == self.deb.BULL][2]
+        back = bull[-1]["content"][0]
+        self.assertTrue(back["is_error"])
+        self.assertIn("a BUY needs stop_loss below target", back["content"])
+        judge = [m for s, m, _ in self.sent if s == self.deb.JUDGE][1]
+        self.assertIn("a BUY needs stop_loss < price (100.0) < target", judge[-1]["content"][0]["content"])
+        self.assertEqual(self.deb.load_debate()["published"], 1)
+
+    def test_no_cases_means_no_orders_and_the_old_list_stays(self):
+        self.chat.publish({"summary": "earlier", "orders": [{"company_code": "OTH", "side": "SELL", "conviction": "Low", "stop_loss": 101.0,
+                                                             "target": 98.5, "reasons": [{"signal": "x", "detail": "y"}]}]})
+        self.script[self.deb.BULL].append([self.use("submit_cases", cases=[])])
+        self.script[self.deb.BEAR].append([self.use("submit_cases", cases=[])])
+        self.post(reverse("paper_trading:claude_orders_debate_start"), {})
+        self.assertIsNone(self.deb._job["error"])
+        rec = self.deb.load_debate()
+        self.assertEqual((rec["stocks"], rec["published"]), ([], 0))
+        self.assertIn("Neither side", rec["summary"])
+        self.assertEqual(len(self.chat.claude_orders.load_orders(self.chat.ORDERS_FILE)["orders"]), 1)
+
+    def test_the_checks(self):
+        day = self.deb.Day()
+        ok, errors = self.deb.check_cases({"cases": [self.case("TST", 99.0, 102.0)]}, "bull", 3, day)
+        self.assertEqual((ok[0]["side"], errors), ("BUY", []))
+        for data, side, words in (({"cases": [self.case("TST", 99.0, 102.0), self.case("TST", 99.0, 102.0)]}, "bull", "given twice"),
+                                  ({"cases": [self.case("TST", 99.0, 102.0)]}, "bear", "a SELL needs target below stop_loss"),
+                                  ({"cases": [self.case("TST", 99.0, 102.0), self.case("OTH", 99.0, 102.0)]}, "bull", "at most 1"),
+                                  ({"cases": [{**self.case("TST", 99.0, 102.0), "evidence": ["one"]}]}, "bull", "two pieces of evidence")):
+            ok, errors = self.deb.check_cases(data, side, 1 if "at most" in words else 3, day)
+            self.assertIsNone(ok)
+            self.assertIn(words, " ".join(errors))
+        Company.objects.create(name="Third", code="THIRD")
+        ok, errors = self.deb.check_cases({"cases": [self.case("THIRD", 99.0, 102.0)]}, "bull", 3, day)
+        self.assertIn("not in the Live list", errors[0])
+        rows, errors = self.deb.check_rebuttals({"rebuttals": [{"company_code": "TST", "position": "reject", "argument": "a", "key_risk": "b"}]},
+                                                ["TST", "OTH"])
+        self.assertIn("nothing for OTH", errors[0])
+        v = {"company_code": "TST", "decision": "SELL", "winner": "bear", "conviction": "Higher", "stop_loss": None, "target": 98.0,
+             "reasoning": "r", "reasons": [{"signal": "s", "detail": "d"}]}
+        self.assertIn("needs stop_loss and target", self.deb.check_verdicts({"summary": "s", "verdicts": [v]}, ["TST"])[2][0])
+
+    def test_page_menu_and_start_rules(self):
+        page = self.client.get(reverse("paper_trading:claude_orders_debate"))
+        self.assertContains(page, "<title>Claude Debate Orders</title>")
+        self.assertContains(page, reverse("paper_trading:claude_orders_debate_start"))
+        html = page.content.decode()
+        self.assertIn('class="active"><b>Claude Debate Orders', html)
+        self.assertNotIn('class="active"><b>Claude Orders<', html)
+        self.assertNotIn('class="active"><b>Claude Chat Orders', html)
+        st = self.client.get(reverse("paper_trading:claude_orders_debate_state")).json()
+        self.assertEqual((st["debate"], st["job"]["running"], st["has_key"]), (None, False, True))
+        url = reverse("paper_trading:claude_orders_debate_start")
+        self.assertEqual(self.post(url, {"count": 20}).status_code, 400)
+        self.assertEqual(self.post(url, {"count": 3, "focus": "x" * 700}).status_code, 400)
+        self.deb._job["running"] = True
+        try:
+            self.assertEqual(self.post(url, {"count": 3}).status_code, 409)
+        finally:
+            self.deb._job["running"] = False
+        with mock.patch.object(self.deb.agent, "has_credentials", return_value=False):
+            self.post(url, {"count": 3})
+        self.assertIn("ANTHROPIC_API_KEY", self.deb._job["error"])
+        self.assertFalse(self.deb._job["running"])
+        self.deb._job["error"] = None

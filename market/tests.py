@@ -1,4 +1,5 @@
 import json
+import json
 import tempfile
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta
@@ -93,9 +94,13 @@ class StockIndicesTests(TestCase):
         self.p.start()
         self.addCleanup(self.p.stop)
 
+    def fake(self, members, details=None):
+        """What _download returns: every index either read or failed."""
+        return {"as_of": pd.Timestamp.now(tz="Asia/Kolkata").isoformat(), "members": members, "details": details or {},
+                "failed": [i[0] for i in self.im.INDICES if i[0] not in members]}
+
     def test_membership_from_constituent_lists(self):
-        fake = {"as_of": pd.Timestamp.now(tz="Asia/Kolkata").isoformat(), "failed": [],
-                "members": {"NIFTY 50": ["HDFCBANK", "TCS"], "NIFTY BANK": ["HDFCBANK"], "NIFTY 500": ["HDFCBANK", "HEXT"]}}
+        fake = self.fake({"NIFTY 50": ["HDFCBANK", "TCS"], "NIFTY BANK": ["HDFCBANK"], "NIFTY 500": ["HDFCBANK", "HEXT"]})
         with mock.patch.object(self.im, "_download", return_value=fake) as dl:
             d = self.client.get("/api/market/stock-indices/HDFCBANK.NS/").json()
             self.im.indices_for("HEXT.NS")                                        # same day: no second download
@@ -103,6 +108,33 @@ class StockIndicesTests(TestCase):
         self.assertEqual([i["name"] for i in d["indices"]], ["NIFTY 50", "NIFTY 500", "NIFTY BANK"])
         self.assertEqual({i["name"]: i["key"] for i in d["indices"]}["NIFTY BANK"], "banknifty")
         self.assertTrue(self.im.STORE.exists())                                  # kept on disk for restarts
+
+    def test_stocks_inside_an_index(self):
+        from .models import Company
+        Company.objects.create(name="HDFC Bank Limited", code="HDFCBANK.NS", sector="Financial Services", leverage=5.0)
+        Company.objects.create(name="Tata Consultancy", code="TCS.NS", leverage=4.0)
+        fake = self.fake({"NIFTY 50": ["HDFCBANK", "TCS", "NEWCO"]},
+                         {"HDFCBANK": ["HDFC Bank Ltd.", "Financial Services"], "TCS": ["Tata Consultancy Services Ltd.", "Information Technology"]})
+        with mock.patch.object(self.im, "_download", return_value=fake):
+            d = self.client.get("/api/market/index-stocks/", {"name": "NIFTY 50"}).json()
+            bank = self.client.get("/api/market/index-stocks/", {"name": "NIFTY BANK"}).json()
+            sensex = self.client.get("/api/market/index-stocks/", {"name": "SENSEX"}).json()
+        self.assertEqual((d["known"], d["count"]), (True, 3))
+        s = {x["symbol"]: x for x in d["stocks"]}
+        self.assertEqual((s["HDFCBANK"]["company"], s["HDFCBANK"]["code"], s["HDFCBANK"]["five_x"]), ("HDFC Bank Ltd.", "HDFCBANK.NS", True))
+        self.assertEqual((s["TCS"]["industry"], s["TCS"]["leverage"], s["TCS"]["five_x"]), ("Information Technology", 4.0, False))
+        self.assertEqual((s["NEWCO"]["code"], s["NEWCO"]["company"]), (None, ""))
+        self.assertFalse(bank["known"])                                          # its list failed today
+        self.assertIn("could not be read", bank["reason"])
+        self.assertEqual((sensex["known"], sensex["count"]), (False, 0))
+        self.assertIn("BSE", sensex["reason"])
+
+    def test_a_list_saved_before_the_company_names_is_read_again(self):
+        old = {"as_of": pd.Timestamp.now(tz="Asia/Kolkata").isoformat(), "failed": [], "members": {"NIFTY 50": ["TCS"]}}
+        self.im.STORE.write_text(json.dumps(old), encoding="utf-8")
+        with mock.patch.object(self.im, "_download", return_value=self.fake({"NIFTY 50": ["TCS"]}, {"TCS": ["TCS Ltd.", "IT"]})) as dl:
+            self.assertEqual(self.im.stocks_in("nifty 50")["stocks"][0]["company"], "TCS Ltd.")
+        self.assertEqual(dl.call_count, 1)
 
 
 class AnalysisScreenerTests(TestCase):

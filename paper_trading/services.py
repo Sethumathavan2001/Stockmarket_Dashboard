@@ -372,14 +372,20 @@ def withdraw_from_wallet(account, raw_amount):
 # --------------------------------------------------------------------------
 # market data: replay (DB) and live (yfinance, in memory only)
 # --------------------------------------------------------------------------
-def _candle(ts, o, h, l, c):
-    return {
+def _candle(ts, o, h, l, c, v=None):
+    out = {
         "x": to_ist(ts).isoformat(),
         "o": float(o),
         "h": float(h),
         "l": float(l),
         "c": float(c),
     }
+    try:
+        if v is not None and not pd.isna(v):
+            out["v"] = int(v)                      # traded quantity - the chart's volume bars and footprint
+    except (TypeError, ValueError):
+        pass
+    return out
 
 
 def previous_day_ohlc(company, reference_date):
@@ -427,10 +433,10 @@ def load_replay_candles(company, day):
     rows = (
         FiveMinuteData.objects.filter(company=company, timestamp__gte=start, timestamp__lt=end)
         .order_by("timestamp")
-        .values("timestamp", "open", "high", "low", "close")
+        .values("timestamp", "open", "high", "low", "close", "volume")
     )
     return [
-        _candle(r["timestamp"], r["open"], r["high"], r["low"], r["close"])
+        _candle(r["timestamp"], r["open"], r["high"], r["low"], r["close"], r["volume"])
         for r in rows
         if None not in (r["open"], r["high"], r["low"], r["close"])
     ]
@@ -589,7 +595,8 @@ def live_snapshot(company):
     df = fetch_live_today(company)
     candles = []
     if not df.empty:
-        candles = [_candle(r.timestamp, r.open, r.high, r.low, r.close) for r in df.itertuples(index=False)]
+        candles = [_candle(r.timestamp, r.open, r.high, r.low, r.close, getattr(r, "volume", None))
+                   for r in df.itertuples(index=False)]
 
     start, end = session_bounds(today_ist())
     snap = _live_status(df)
@@ -1323,7 +1330,7 @@ def _minute_candles(raw, day):
         vals = [r.get("Open"), r.get("High"), r.get("Low"), r.get("Close")]
         if ts.date() != day or any(v is None or pd.isna(v) for v in vals) or not (SESSION_OPEN <= ts.time() < SESSION_CLOSE):
             continue
-        out.append(_candle(ts, *vals))
+        out.append(_candle(ts, *vals, r.get("Volume")))
     return out
 
 

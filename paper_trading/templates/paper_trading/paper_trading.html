@@ -104,7 +104,16 @@
 
   /* ---------- chart ---------- */
   .chart-card{ position:relative; padding:6px; }
-  #chart{ height:420px; width:100%; }
+  #chart{ height:480px; width:100%; }
+  .fp-canvas{ position:absolute; top:0; left:0; z-index:3; pointer-events:none; }
+  .tb-left{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .view-seg button{ font-family:'Inter',sans-serif; }
+  .fp-legend{ display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; padding:6px 10px 2px; font-size:11.5px; color:var(--text-muted); }
+  .fp-legend .sw{ display:inline-block; width:11px; height:11px; border-radius:2px; vertical-align:-1px; margin-right:4px; }
+  .fp-legend .poc{ display:inline-block; width:14px; height:10px; border:1.5px solid var(--navy-800); border-radius:2px; vertical-align:-1px; margin-right:4px; }
+  .fp-legend .est{ margin-left:auto; font-style:italic; }
+  .chart-card.full{ position:fixed; inset:0; z-index:1000; margin:0; border-radius:0; background:#fff; overflow:auto; }
+  body.chart-full{ overflow:hidden; }
   .ohlc-legend{ position:absolute; top:12px; left:16px; z-index:5; font-family:'JetBrains Mono',monospace; font-size:11.5px; color:var(--text-muted); display:flex; gap:12px; pointer-events:none; background:rgba(255,255,255,.85); padding:2px 6px; border-radius:4px; }
   .ohlc-legend b{ color:var(--text); font-weight:600; }
   .chart-empty{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:20px; color:var(--text-muted); font-size:14px; z-index:4; pointer-events:none; }
@@ -353,11 +362,18 @@
 
       <div class="card chart-card">
         <div class="chart-toolbar">
+          <div class="tb-left">
           <div class="tf-seg" id="tfToggle" role="group" aria-label="Candle timeframe">
             <button type="button" data-tf="1m" title="1-minute candles (from Yahoo; Old mode: last ~30 days only)">1m</button>
             <button type="button" data-tf="5m" class="active">5m</button>
             <button type="button" data-tf="10m">10m</button>
             <button type="button" data-tf="15m">15m</button>
+          </div>
+          <div class="tf-seg view-seg" id="viewToggle" role="group" aria-label="Chart view">
+            <button type="button" data-view="candles" class="active" title="Candles with volume bars">Candles</button>
+            <button type="button" data-view="footprint" title="Order-flow footprint: buy and sell volume at each price inside every candle">Footprint</button>
+          </div>
+          <button class="tool-btn" id="fullBtn" type="button" title="Show the chart on the whole screen (Esc to leave)">⤢ Full screen</button>
           </div>
           <div class="mark-tools">
             <button class="tool-btn" id="markBtn" type="button" title="Then click the chart where you want a horizontal line">― Mark price</button>
@@ -367,9 +383,18 @@
           </div>
         </div>
         <div class="prev-legend" id="prevLegend"></div>
+        <div class="fp-legend" id="fpLegend" hidden>
+          <span><span class="sw" style="background:rgba(229,72,77,.45)"></span>Sell (left) · <span class="sw" style="background:rgba(14,169,104,.45)"></span>Buy (right)</span>
+          <span><span class="poc"></span>POC - most traded price</span>
+          <span><b>Bold</b> = 3× imbalance</span>
+          <span>Δ = buy − sell</span>
+          <span id="fpInfo"></span>
+          <span class="est" title="NSE bid/ask tick data is not available here. Volume traded while the price rose counts as buying, while it fell as selling - along each candle's path, from 1-minute candles when Yahoo has them.">Estimated from candle volume ⓘ</span>
+        </div>
         <div class="chart-box">
           <div class="ohlc-legend" id="ohlcLegend"></div>
           <div id="chart"></div>
+          <canvas class="fp-canvas" id="fpCanvas" hidden></canvas>
         </div>
         <div class="chart-empty" id="chartEmpty">Select a company, choose Live or Old, then press Show.</div>
       </div>
@@ -615,6 +640,7 @@ const els = {
   dateHint: $('dateHint'), showBtn: $('showBtn'), copyLink: $('copyLinkBtn'), notice: $('notice'),
   qSymbol: $('qSymbol'), qName: $('qName'), qLtp: $('qLtp'), qChg: $('qChg'), qBadge: $('qBadge'), qClock: $('qClock'),
   chart: $('chart'), chartEmpty: $('chartEmpty'), legend: $('ohlcLegend'),
+  fpCanvas: $('fpCanvas'), fpLegend: $('fpLegend'), fpInfo: $('fpInfo'), viewToggle: $('viewToggle'), fullBtn: $('fullBtn'),
   replay: $('replayControls'), playBtn: $('playBtn'), nextBtn: $('nextBtn'), restartBtn: $('restartBtn'),
   speed: $('speedSelect'), simClock: $('simClock'),
   posTable: $('positionsTable'), ordTable: $('ordersTable'),
@@ -654,7 +680,7 @@ const signedPct = (v, base) => { const p = ((v - base) / base) * 100; return (p 
 
 const chartTime = (iso) => Math.floor(new Date(iso).getTime() / 1000) + IST_SHIFT;
 const hm = (iso) => { const d = new Date(chartTime(iso) * 1000); return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()); };
-const toBar = (c) => ({ time: chartTime(c.x), open: c.o, high: c.h, low: c.l, close: c.c });
+const toBar = (c) => ({ time: chartTime(c.x), open: c.o, high: c.h, low: c.l, close: c.c, v: c.v || 0 });
 
 function csrfToken() {
   const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
@@ -794,15 +820,21 @@ function tradeBlockReason(code = S.company, force = false) {
 /* ======================================================================
    chart
    ====================================================================== */
+const CHART_H = 480;
 function initChart() {
   S.chart = LightweightCharts.createChart(els.chart, {
     width: els.chart.clientWidth,
-    height: 420,
+    height: CHART_H,
     layout: { background: { type: 'solid', color: '#FFFFFF' }, textColor: '#64748B', fontFamily: 'JetBrains Mono, monospace', fontSize: 11 },
-    grid: { vertLines: { color: '#EEF2F7' }, horzLines: { color: '#EEF2F7' } },
-    rightPriceScale: { borderColor: '#E3E8F0' },
+    grid: { vertLines: { color: '#F1F4F9' }, horzLines: { color: '#EEF2F7' } },
+    rightPriceScale: { borderColor: '#E3E8F0', scaleMargins: { top: 0.06, bottom: 0.2 } },
     timeScale: { borderColor: '#E3E8F0', timeVisible: true, secondsVisible: false, barSpacing: 12, rightOffset: 6 },
-    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    crosshair: {
+      mode: LightweightCharts.CrosshairMode.Normal,
+      vertLine: { color: 'rgba(18,59,122,.35)', labelBackgroundColor: '#123B7A' },
+      horzLine: { color: 'rgba(18,59,122,.35)', labelBackgroundColor: '#123B7A' },
+    },
+    watermark: { visible: true, text: '', fontSize: 44, fontFamily: 'Inter, sans-serif', fontStyle: '700', color: 'rgba(18,59,122,.06)' },
   });
   S.series = S.chart.addCandlestickSeries({
     upColor: '#0EA968', downColor: '#E5484D', borderVisible: false,
@@ -811,13 +843,16 @@ function initChart() {
     // previous-day levels and the position's SL / target stay visible.
     autoscaleInfoProvider: (original) => {
       const res = original();
-      const extra = extraScalePrices();
+      const extra = FP.on ? [] : extraScalePrices();     // footprint: fit the candles only, so each gets more rows
       if (!res || !res.priceRange || !extra.length) return res;
       let lo = res.priceRange.minValue, hi = res.priceRange.maxValue;
       extra.forEach((p) => { if (p < lo) lo = p; if (p > hi) hi = p; });
       return { priceRange: { minValue: lo, maxValue: hi }, margins: res.margins };
     },
   });
+  S.vol = S.chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
+  S.chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
+  mirrorBars();
   S.chart.subscribeClick((param) => {          // "Mark price": a click on the chart drops a line there
     if (!S.markMode || !param || !param.point) return;
     const price = S.series.coordinateToPrice(param.point.y);
@@ -831,12 +866,323 @@ function initChart() {
   new ResizeObserver(() => S.chart.applyOptions({ width: els.chart.clientWidth })).observe(els.chart);
 }
 
+/* ======================================================================
+   chart view: Candles (with volume bars) or Footprint (order flow)
+   ----------------------------------------------------------------------
+   NSE's bid / ask tick data is not available here, so the footprint is an
+   ESTIMATE: each candle's traded volume is spread along its price path
+   (bull: open > low > high > close, bear: open > high > low > close).
+   Volume traded while price moved up counts as buying (at the ask),
+   while it moved down as selling (at the bid).  When Yahoo has 1-minute
+   candles they are used inside each 5 / 10 / 15-minute candle, which
+   gives a much finer picture.  Delta = buy - sell of the whole candle.
+   ====================================================================== */
+const FP = { on: false, bars: [], ver: 0, sig: '', raf: 0, clock: Infinity, cache: new Map(), cacheKey: '', note: '' };
+const FP_STEPS = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000];
+const FP_IMB = 3;                                // 300 %: a diagonal imbalance
+const volBar = (b) => ({ time: b.time, value: b.v || 0, color: b.close >= b.open ? 'rgba(14,169,104,.42)' : 'rgba(229,72,77,.42)' });
+
+function mirrorBars() {                          // keep a copy of what the candle series shows
+  const setData = S.series.setData.bind(S.series), update = S.series.update.bind(S.series);
+  S.series.setData = (data) => {
+    FP.bars = data.map((b) => ({ ...b }));
+    setData(data);
+    S.vol.setData(FP.bars.map(volBar));
+    fpChanged();
+  };
+  S.series.update = (b) => {
+    const n = FP.bars.length;
+    if (n && FP.bars[n - 1].time === b.time) FP.bars[n - 1] = { ...b };
+    else if (!n || FP.bars[n - 1].time < b.time) FP.bars.push({ ...b });
+    update(b);
+    S.vol.update(volBar(b));
+    fpChanged();
+  };
+}
+function fpChanged() { FP.ver += 1; setWatermark(); }
+function setWatermark() {
+  const text = S.company ? `${S.company.replace(/\.NS$/, '')} · ${S.tf}${FP.on ? ' · footprint' : ''}` : '';
+  if (text !== S.wmText) { S.wmText = text; S.chart.applyOptions({ watermark: { text } }); }
+}
+
+const fmtQ = (n) => {
+  n = Math.round(n);
+  if (n < 1000) return String(n);
+  if (n < 10000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+  if (n < 1e6) return Math.round(n / 1000) + 'k';
+  return (n / 1e6).toFixed(n < 1e7 ? 2 : 1).replace(/\.?0+$/, '') + 'M';
+};
+const pathOf = (b) => (b.close >= b.open ? [b.open, b.low, b.high, b.close] : [b.open, b.high, b.low, b.close]);
+
+// the 1-minute candles inside each shown candle, up to the replay clock (never the future)
+function fpSubs() {
+  if (S.tf === '1m' || !S.min1 || !S.min1.length) return null;
+  const out = new Map();
+  for (const c of S.min1) {
+    const b = toBar(c);
+    if (b.time + 60 > FP.clock) break;
+    const k = bucketOf(b.time);
+    if (!out.has(k)) out.set(k, []);
+    out.get(k).push(b);
+  }
+  return out;
+}
+
+function footprintOf(bar, subs, step) {
+  const src = subs && subs.length ? subs : [bar];
+  const lv = new Map();                          // level index -> [sell, buy]
+  const add = (i, s, b) => { const r = lv.get(i) || [0, 0]; r[0] += s; r[1] += b; lv.set(i, r); };
+  const srcVol = src.reduce((a, s) => a + (s.v || 0), 0);
+  const scale = srcVol > 0 && bar.v ? bar.v / srcVol : 1;
+  for (const s of src) {
+    const v = (s.v || 0) * scale;
+    if (!v) continue;
+    const p = pathOf(s);
+    let len = 0;
+    for (let k = 1; k < 4; k += 1) len += Math.abs(p[k] - p[k - 1]);
+    if (len < 1e-9) { add(Math.round(s.close / step), v / 2, v / 2); continue; }
+    for (let k = 1; k < 4; k += 1) {
+      const a = p[k - 1], z = p[k], seg = Math.abs(z - a);
+      if (!seg) continue;
+      const share = (v * seg) / len, buy = z > a, lo = Math.min(a, z), hi = Math.max(a, z);
+      for (let i = Math.round(lo / step); i <= Math.round(hi / step); i += 1) {
+        const o = Math.min(hi, (i + 0.5) * step) - Math.max(lo, (i - 0.5) * step);
+        if (o <= 0) continue;
+        const q = (share * o) / seg;
+        if (buy) add(i, 0, q); else add(i, q, 0);
+      }
+    }
+  }
+  const idx = [...lv.keys()].sort((a, b) => a - b);
+  let sell = 0, buy = 0, poc = null, pocV = -1, maxCell = 0;
+  idx.forEach((i) => {
+    const [s, b] = lv.get(i);
+    sell += s; buy += b; maxCell = Math.max(maxCell, s, b);
+    if (s + b > pocV) { pocV = s + b; poc = i; }
+  });
+  const total = sell + buy, minImb = total * 0.04;
+  const rows = idx.map((i) => {
+    const [s, b] = lv.get(i);
+    const below = lv.get(i - 1), above = lv.get(i + 1);
+    return {
+      i, sell: s, buy: b,
+      buyImb: b > minImb && b >= FP_IMB * (below ? below[0] : 0),    // ask vs the bid one level lower
+      sellImb: s > minImb && s >= FP_IMB * (above ? above[1] : 0),   // bid vs the ask one level higher
+    };
+  });
+  return { rows, sell, buy, delta: buy - sell, total, poc, maxCell, fromSubs: !!(subs && subs.length) };
+}
+
+function fpFor(bar, subs, step) {
+  const key = `${FP.ver}|${step}|${FP.clock}`;
+  if (key !== FP.cacheKey) { FP.cache.clear(); FP.cacheKey = key; }
+  let f = FP.cache.get(bar.time);
+  if (!f) { f = footprintOf(bar, subs ? subs.get(bar.time) : null, step); FP.cache.set(bar.time, f); }
+  return f;
+}
+
+function fpPane() {
+  const w = Math.max(0, els.chart.clientWidth - S.chart.priceScale('right').width());
+  const h = Math.max(0, els.chart.clientHeight - S.chart.timeScale().height());
+  return { w, h };
+}
+function fpBarSpacing(xs) {
+  for (let k = 1; k < xs.length; k += 1) if (xs[k] != null && xs[k - 1] != null) return xs[k] - xs[k - 1];
+  return S.chart.timeScale().options().barSpacing;
+}
+function fpStep(minPx) {
+  const ref = S.lastBar ? S.lastBar.close : (FP.bars.length ? FP.bars[FP.bars.length - 1].close : 100);
+  const y0 = S.series.priceToCoordinate(ref), y1 = S.series.priceToCoordinate(ref + 1);
+  if (y0 == null || y1 == null) return null;
+  const pxPerRupee = Math.abs(y0 - y1);
+  for (const s of FP_STEPS) if (s * pxPerRupee >= minPx) return s;
+  return FP_STEPS[FP_STEPS.length - 1];
+}
+
+function fpSig() {
+  const r = S.chart.timeScale().getVisibleLogicalRange();
+  const ref = S.lastBar ? S.lastBar.close : 100;
+  const { w, h } = fpPane();
+  return [r ? r.from.toFixed(2) : '', r ? r.to.toFixed(2) : '', S.series.priceToCoordinate(ref), S.series.priceToCoordinate(ref + 1), w, h, FP.ver].join('|');
+}
+function fpLoop() {
+  FP.raf = 0;
+  if (!FP.on) return;
+  const sig = fpSig();
+  if (sig !== FP.sig) { FP.sig = sig; try { fpDraw(); } catch (e) { /* draw again on the next change */ } }
+  FP.raf = requestAnimationFrame(fpLoop);
+}
+
+function fpDraw() {
+  const cv = els.fpCanvas, dpr = window.devicePixelRatio || 1;
+  const { w: W, h: H } = fpPane();
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (!FP.on || !FP.bars.length) return;
+
+  const ts = S.chart.timeScale(), y = (p) => S.series.priceToCoordinate(p);
+  const xs = FP.bars.map((b) => ts.timeToCoordinate(b.time));
+  const bs = fpBarSpacing(xs);
+  const text = bs >= 64;
+  const step = fpStep(text ? 15 : 4);
+  if (!step) return;
+  const subs = fpSubs();
+  const STRIP = bs >= 30 ? 36 : 10;
+
+  const shown = [];
+  FP.bars.forEach((b, k) => { const x = xs[k]; if (x != null && x > -bs && x < W + bs) shown.push([b, x, fpFor(b, subs, step)]); });
+  let maxCell = 0, maxTot = 0, maxDelta = 0;
+  shown.forEach(([, , f]) => {
+    maxCell = Math.max(maxCell, f.maxCell); maxDelta = Math.max(maxDelta, Math.abs(f.delta));
+    f.rows.forEach((r) => { maxTot = Math.max(maxTot, r.sell + r.buy); });
+  });
+  const noVol = shown.length && shown.every(([, , f]) => !f.total);
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, W, H - STRIP); ctx.clip();
+  ctx.textBaseline = 'middle';
+  for (const [b, x, f] of shown) {
+    const cellW = Math.max(3, bs * 0.9), left = x - cellW / 2;
+    const candleW = text ? Math.min(9, Math.max(4, bs * 0.08)) : Math.max(1, Math.min(bs * 0.22, 6));
+    const cx = left + candleW / 2;
+    const up = b.close >= b.open;
+
+    // the candle, thin, at the left of its cell
+    ctx.strokeStyle = up ? '#0EA968' : '#E5484D'; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(Math.round(cx) + 0.5, y(b.high)); ctx.lineTo(Math.round(cx) + 0.5, y(b.low)); ctx.stroke();
+    const bt = y(Math.max(b.open, b.close)), bb = y(Math.min(b.open, b.close));
+    ctx.fillRect(left, bt, candleW, Math.max(1, bb - bt));
+
+    const fx = left + candleW + (text ? 3 : 1), fw = cellW - candleW - (text ? 3 : 1);
+    if (fw < 2) continue;
+    for (const r of f.rows) {
+      const top = y((r.i + 0.5) * step), bot = y((r.i - 0.5) * step);
+      if (top == null || bot == null) continue;
+      const rh = Math.max(1, bot - top - (text ? 1 : 0.5));
+      if (text) {
+        const half = fw / 2;
+        const sa = maxCell ? r.sell / maxCell : 0, ba = maxCell ? r.buy / maxCell : 0;
+        ctx.fillStyle = r.sellImb ? `rgba(220,38,38,${0.35 + 0.45 * sa})` : `rgba(229,72,77,${0.06 + 0.42 * sa})`;
+        ctx.fillRect(fx, top, half - 0.5, rh);
+        ctx.fillStyle = r.buyImb ? `rgba(5,150,105,${0.35 + 0.45 * ba})` : `rgba(14,169,104,${0.06 + 0.42 * ba})`;
+        ctx.fillRect(fx + half + 0.5, top, half - 0.5, rh);
+        if (rh >= 10) {
+          const fs = Math.min(11.5, Math.max(9, rh * 0.62));
+          ctx.font = `${r.sellImb ? 700 : 500} ${fs}px JetBrains Mono, monospace`;
+          ctx.fillStyle = r.sellImb ? '#7F1D1D' : '#9F1239'; ctx.textAlign = 'right';
+          ctx.fillText(fmtQ(r.sell), fx + half - 4, top + rh / 2, half - 6);
+          ctx.font = `${r.buyImb ? 700 : 500} ${fs}px JetBrains Mono, monospace`;
+          ctx.fillStyle = r.buyImb ? '#064E3B' : '#065F46'; ctx.textAlign = 'left';
+          ctx.fillText(fmtQ(r.buy), fx + half + 4, top + rh / 2, half - 6);
+        }
+        if (r.i === f.poc) {                       // point of control: the most traded price of the candle
+          ctx.strokeStyle = '#123B7A'; ctx.lineWidth = 1.5;
+          ctx.strokeRect(fx + 0.75, top + 0.75, fw - 1.5, rh - 1.5);
+        }
+      } else {                                     // zoomed out: a small volume profile per candle
+        const tot = r.sell + r.buy, len = maxTot ? (tot / maxTot) * fw : 0;
+        const ls = tot ? (len * r.sell) / tot : 0;
+        ctx.fillStyle = 'rgba(229,72,77,.55)'; ctx.fillRect(fx, top, ls, rh);
+        ctx.fillStyle = 'rgba(14,169,104,.55)'; ctx.fillRect(fx + ls, top, len - ls, rh);
+        if (r.i === f.poc) { ctx.fillStyle = '#123B7A'; ctx.fillRect(fx + len, top, Math.min(2, fw - len), rh); }
+      }
+    }
+  }
+  ctx.restore();
+
+  // the strip at the bottom: delta and volume of each candle
+  const sy = H - STRIP;
+  ctx.fillStyle = '#F7F9FC'; ctx.fillRect(0, sy, W, STRIP);
+  ctx.strokeStyle = '#E3E8F0'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, sy + 0.5); ctx.lineTo(W, sy + 0.5); ctx.stroke();
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  for (const [, x, f] of shown) {
+    const cellW = Math.max(3, bs * 0.9), left = x - cellW / 2;
+    const a = maxDelta ? Math.abs(f.delta) / maxDelta : 0;
+    ctx.fillStyle = f.delta >= 0 ? `rgba(14,169,104,${0.12 + 0.6 * a})` : `rgba(229,72,77,${0.12 + 0.6 * a})`;
+    if (STRIP > 10) {
+      ctx.fillRect(left, sy + 2, cellW, 16);
+      ctx.font = '600 10.5px JetBrains Mono, monospace';
+      ctx.fillStyle = f.delta >= 0 ? '#065F46' : '#9F1239';
+      ctx.fillText((f.delta >= 0 ? '+' : '−') + fmtQ(Math.abs(f.delta)), x, sy + 10, cellW - 2);
+      ctx.font = '500 10px JetBrains Mono, monospace'; ctx.fillStyle = '#64748B';
+      ctx.fillText(fmtQ(f.total), x, sy + 27, cellW - 2);
+    } else {
+      ctx.fillRect(left, sy + 2, cellW, 6);
+    }
+  }
+  if (STRIP > 10) {                                // row names, on top at the far left
+    ctx.font = '700 10px Inter, sans-serif'; ctx.textAlign = 'left';
+    [['Δ', sy + 10], ['Vol', sy + 27]].forEach(([t, ty]) => {
+      ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fillRect(2, ty - 7, 24, 14);
+      ctx.fillStyle = '#123B7A'; ctx.fillText(t, 5, ty);
+    });
+  }
+  const note = noVol ? 'These candles carry no volume, so the footprint is empty. Switch back to Candles.'
+    : `Footprint · ${step < 1 ? '₹' + step.toFixed(2) : '₹' + step} per row · ${shown.some(([, , f]) => f.fromSubs) ? 'built from 1-minute candles' : `built from the ${S.tf} candles (no 1-minute data)`}`;
+  if (note !== FP.note) { FP.note = note; els.fpInfo.textContent = note; }
+}
+
+async function fpLoadMin1(gen) {                 // finer footprint: 1-minute candles inside each candle
+  if (!FP.on || S.tf === '1m' || !S.company) return;
+  if (S.min1 && S.mode === 'replay') return;     // a past day's minutes don't change
+  try { await loadMin1(); } catch (e) { return; }
+  if (gen !== S.gen) return;
+  fpChanged();
+}
+
+function setView(view) {
+  const on = view === 'footprint';
+  els.viewToggle.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  if (on === FP.on) return;
+  FP.on = on;
+  try { localStorage.setItem('paper:chartView', view); } catch (e) { /* storage off */ }
+  const clear = 'rgba(0,0,0,0)';
+  S.series.applyOptions(on
+    ? { upColor: clear, downColor: clear, wickUpColor: clear, wickDownColor: clear }
+    : { upColor: '#0EA968', downColor: '#E5484D', wickUpColor: '#0EA968', wickDownColor: '#E5484D' });
+  S.vol.applyOptions({ visible: !on });
+  S.series.priceScale().applyOptions({ scaleMargins: on ? { top: 0.05, bottom: 0.1 } : { top: 0.06, bottom: 0.2 } });
+  S.chart.timeScale().applyOptions({ barSpacing: on ? 110 : 12, rightOffset: on ? 1 : 6 });
+  S.chart.timeScale().scrollToRealTime();
+  els.fpCanvas.hidden = !on; els.fpLegend.hidden = !on;
+  FP.sig = ''; FP.note = ''; fpChanged();
+  if (on) { if (!FP.raf) FP.raf = requestAnimationFrame(fpLoop); fpLoadMin1(S.gen); }
+  else { if (FP.raf) cancelAnimationFrame(FP.raf); FP.raf = 0; }
+  showLegend(S.lastBar);
+}
+
+function setFull(on) {
+  const card = els.chart.closest('.chart-card');
+  card.classList.toggle('full', on);
+  document.body.classList.toggle('chart-full', on);
+  els.fullBtn.textContent = on ? '✕ Exit full screen' : '⤢ Full screen';
+  const h = on ? Math.max(320, window.innerHeight - els.chart.getBoundingClientRect().top - 14) : CHART_H;
+  els.chart.style.height = h + 'px';
+  S.chart.applyOptions({ height: h, width: els.chart.clientWidth });
+  FP.sig = '';
+}
+
 function showLegend(b) {
   if (!b) { els.legend.innerHTML = ''; return; }
   const cls = b.close >= b.open ? 'up' : 'down';
   els.legend.innerHTML =
     `<span>O <b>${b.open.toFixed(2)}</b></span><span>H <b>${b.high.toFixed(2)}</b></span>` +
-    `<span>L <b>${b.low.toFixed(2)}</b></span><span>C <b class="${cls}">${b.close.toFixed(2)}</b></span>`;
+    `<span>L <b>${b.low.toFixed(2)}</b></span><span>C <b class="${cls}">${b.close.toFixed(2)}</b></span>` +
+    (b.v ? `<span>Vol <b>${fmtQ(b.v)}</b></span>` : '') + fpLegendDelta(b);
+}
+
+function fpLegendDelta(b) {
+  if (!FP.on || !b || !b.v) return '';
+  const step = fpStep(S.chart.timeScale().options().barSpacing >= 64 ? 15 : 4);
+  if (!step) return '';
+  const f = fpFor(b, fpSubs(), step);
+  return `<span>Δ <b class="${f.delta >= 0 ? 'up' : 'down'}">${f.delta >= 0 ? '+' : '−'}${fmtQ(Math.abs(f.delta))}</b></span>`;
 }
 
 function refreshScale() {
@@ -1418,8 +1764,8 @@ function aggregate(bars) {
   const out = [];
   for (const b of bars) {
     const k = bucketOf(b.time), last = out[out.length - 1];
-    if (last && last.time === k) { last.high = Math.max(last.high, b.high); last.low = Math.min(last.low, b.low); last.close = b.close; }
-    else out.push({ time: k, open: b.open, high: b.high, low: b.low, close: b.close });
+    if (last && last.time === k) { last.high = Math.max(last.high, b.high); last.low = Math.min(last.low, b.low); last.close = b.close; last.v += b.v || 0; }
+    else out.push({ time: k, open: b.open, high: b.high, low: b.low, close: b.close, v: b.v || 0 });
   }
   return out;
 }
@@ -1433,9 +1779,10 @@ async function loadMin1() {
 
 // Old mode: show the current replay frame in the chosen timeframe; returns the last bar shown
 function showReplayBar(bar) {
+  FP.clock = bar.time + Math.floor((R.tick * 300) / TICKS);   // the footprint uses nothing after this
   if (S.tf === '5m') { S.series.update(bar); return bar; }
   if (S.tf === '1m') {                       // reveal the completed real 1-minute candles up to the replay clock
-    const clock = bar.time + Math.floor((R.tick * 300) / TICKS);
+    const clock = FP.clock;
     const all = min1Bars();
     let n = 0;
     while (n < all.length && all[n].time + 60 <= clock) n += 1;
@@ -1443,16 +1790,17 @@ function showReplayBar(bar) {
     return n ? all[n - 1] : null;
   }
   const k = bucketOf(bar.time);              // 10m / 15m: sealed 5-minute candles of this bucket + the forming one
-  const agg = { time: k, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
+  const agg = { time: k, open: bar.open, high: bar.high, low: bar.low, close: bar.close, v: bar.v || 0 };
   for (let i = R.idx - 1; i >= 0; i -= 1) {
     const c = S.candles[i];
     if (bucketOf(chartTime(c.x)) !== k) break;
-    agg.open = c.o; agg.high = Math.max(agg.high, c.h); agg.low = Math.min(agg.low, c.l);
+    agg.open = c.o; agg.high = Math.max(agg.high, c.h); agg.low = Math.min(agg.low, c.l); agg.v += c.v || 0;
   }
   S.series.update(agg);
   return agg;
 }
 function showWholeReplayDay() {
+  FP.clock = Infinity;
   S.series.setData(S.tf === '1m' ? min1Bars() : fromFive(S.candles.map(toBar)));
 }
 
@@ -1476,6 +1824,8 @@ async function setTf(tf) {
     applyReplayFrame();
   }
   S.chart.timeScale().scrollToRealTime();
+  setWatermark();
+  fpLoadMin1(S.gen);
 }
 
 /* ---------------- horizontal price marks (kept per stock in this browser) ---------------- */
@@ -1578,6 +1928,8 @@ async function pollLive(gen, first) {
     const data = await apiFetch(forCompany(URLS.candles, S.company) + '?mode=live');
     if (gen !== S.gen) return;
     S.live = data;
+    FP.clock = Infinity;
+    if (FP.on && S.tf !== '1m') { await fpLoadMin1(gen); if (gen !== S.gen) return; }
     S.candles = data.candles;
     if (first || (data.previous_day && (!S.prev || data.previous_day.date !== S.prev.date))) applyPrevDay(data.previous_day);
 
@@ -1866,7 +2218,8 @@ function applyReplayFrame() {
   const c = S.candles[R.idx];
   const path = pathFor(S.company, c);
   const seen = path.slice(0, R.tick + 1);
-  const bar = { time: chartTime(c.x), open: c.o, high: Math.max(...seen), low: Math.min(...seen), close: path[R.tick] };
+  const bar = { time: chartTime(c.x), open: c.o, high: Math.max(...seen), low: Math.min(...seen), close: path[R.tick],
+    v: Math.round(((c.v || 0) * (R.tick + 1)) / TICKS) };
   S.lastBar = showReplayBar(bar) || bar;
   S.replayClock = { date: S.date, x: c.x };
   updateReplayQuotes(true);
@@ -1996,6 +2349,7 @@ async function startReplay(gen) {
     if (gen !== S.gen) return;
   }
   S.min1Shown = 0;
+  if (FP.on && S.tf !== '1m') { await fpLoadMin1(gen); if (gen !== S.gen) return; }
   S.series.setData(S.tf === '1m' ? [] : fromFive(S.candles.slice(0, R.idx).map(toBar)));
   S.barCount = R.idx;
   applyPrevDay(data.previous_day);
@@ -2380,6 +2734,13 @@ els.tfToggle.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-tf]');
   if (b) setTf(b.dataset.tf);
 });
+els.viewToggle.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-view]');
+  if (b) setView(b.dataset.view);
+});
+els.fullBtn.addEventListener('click', () => setFull(!els.chart.closest('.chart-card').classList.contains('full')));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.body.classList.contains('chart-full')) setFull(false); });
+window.addEventListener('resize', () => { if (document.body.classList.contains('chart-full')) setFull(true); });
 els.markBtn.addEventListener('click', () => {
   if (!S.company) { toast('Show a stock first, then mark a price on its chart.', 'error'); return; }
   setMarkMode(!S.markMode);
@@ -2456,6 +2817,9 @@ async function idleTick() {
 
 async function boot() {
   initChart();
+  let view = 'candles';
+  try { view = localStorage.getItem('paper:chartView') || 'candles'; } catch (e) { /* storage off */ }
+  if (view === 'footprint') setView('footprint');
   renderAll();
   try { await refreshAccount(); } catch (e) { toast(e.message, 'error'); }
   if (!INITIAL.company) {

@@ -157,8 +157,10 @@
       <button type="button" class="site-dd-btn" aria-haspopup="true" aria-expanded="false">Orders
         <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg></button>
       <div class="site-dd-menu"><div class="site-dd-panel" role="menu">
-        <a role="menuitem" href="{% url 'paper_trading:claude_orders' %}" class="{% if app == 'paper_trading' and current|slice:':13' == 'claude_orders' and current|slice:':14' != 'claude_orders2' %}active{% endif %}"><b>Claude Orders</b><span>Intraday picks from the signal board</span></a>
+        <a role="menuitem" href="{% url 'paper_trading:claude_orders' %}" class="{% if app == 'paper_trading' and current|slice:':13' == 'claude_orders' and current|slice:':14' != 'claude_orders2' and current|slice:':18' != 'claude_orders_chat' and current|slice:':20' != 'claude_orders_debate' %}active{% endif %}"><b>Claude Orders</b><span>Intraday picks from the signal board</span></a>
         <a role="menuitem" href="{% url 'paper_trading:claude_orders2' %}" class="{% if app == 'paper_trading' and current|slice:':14' == 'claude_orders2' %}active{% endif %}"><b>Claude Orders 2.0</b><span>Every page, all indices, global markets, today's weekday and session</span></a>
+        <a role="menuitem" href="{% url 'paper_trading:claude_orders_chat' %}" class="{% if app == 'paper_trading' and current|slice:':18' == 'claude_orders_chat' %}active{% endif %}"><b>Claude Chat Orders</b><span>Ask Claude in a chat - it builds the stock list, you place the orders</span></a>
+        <a role="menuitem" href="{% url 'paper_trading:claude_orders_debate' %}" class="{% if app == 'paper_trading' and current|slice:':20' == 'claude_orders_debate' %}active{% endif %}"><b>Claude Debate Orders</b><span>Bull agent vs Bear agent on the Live stocks - a Judge agent picks the orders</span></a>
       </div></div>
     </div>
     <a href="{% url 'ai_prediction_page' %}" class="{% if current == 'ai_prediction_page' %}active{% endif %}">AI Prediction</a>

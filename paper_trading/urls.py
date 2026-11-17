@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import claude_orders, claude_orders2, views
+from . import claude_chat, claude_debate, claude_orders, claude_orders2, views
 
 app_name = "paper_trading"
 
@@ -40,6 +40,14 @@ urlpatterns = [
     path("api/paper/claude-orders-2/", claude_orders2.state, name="claude_orders2_state"),
     path("api/paper/claude-orders-2/place/", claude_orders2.place, name="claude_orders2_place"),
     path("api/paper/claude-orders-2/refresh/", claude_orders2.refresh, name="claude_orders2_refresh"),
+    path("claude-orders-chat/", claude_chat.page, name="claude_orders_chat"),
+    path("api/paper/claude-orders-chat/", claude_chat.state, name="claude_orders_chat_state"),
+    path("api/paper/claude-orders-chat/place/", claude_chat.place, name="claude_orders_chat_place"),
+    path("api/paper/claude-orders-chat/send/", claude_chat.send, name="claude_orders_chat_send"),
+    path("api/paper/claude-orders-chat/clear/", claude_chat.clear_chat, name="claude_orders_chat_clear"),
+    path("claude-orders-debate/", claude_debate.page, name="claude_orders_debate"),
+    path("api/paper/claude-orders-debate/", claude_debate.state, name="claude_orders_debate_state"),
+    path("api/paper/claude-orders-debate/start/", claude_debate.start_debate, name="claude_orders_debate_start"),
 ]
 
 # Project-level urls.py:

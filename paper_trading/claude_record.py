@@ -11,8 +11,12 @@ percentages from that entry, out at 15:20.
            was on the wrong side at 15:20
   flat     no change at 15:20
 
+Each recommendation is also replayed reversed ("reverse"): the other side, with stop loss and target swapped, as Ratio
+would have placed it - so Claude Orders 2.0 (claude_learn.py) knows how each stock did both bought and sold short.
+
 A stock recommended on the same side in several lists in one day counts once, from its first list.  Charges aren't
-included.  A day is scored once it has closed; results are kept in logs/claude_outcomes.json.
+included.  A day is scored once it has closed; results are kept in logs/claude_outcomes.json, and the candles in
+logs/claude_candles/<day>/<stock>.json, so scoring again never needs Angel One.
 
   update()          score every finished recommendation not scored yet (Angel One candles, a read-only data call)
   start_update()    the same in a background thread - after each Refresh
@@ -34,9 +38,12 @@ from prediction.market_time import IST
 log = logging.getLogger(__name__)
 
 FILE = Path(settings.BASE_DIR) / "logs" / "claude_outcomes.json"
+CANDLES = Path(settings.BASE_DIR) / "logs" / "claude_candles"
+OPPOSITE = {"BUY": "SELL", "SELL": "BUY"}
 OPEN, SQUARE_OFF, DAY_OVER = time(9, 15), time(15, 20), time(15, 30)
 CALL_GAP = 0.35                  # seconds between candle requests (Angel One allows about three a second)
 RECORDS_KEY = "claude_record:records"
+LEARN_KEY = "claude_learn:summary"
 _lock = threading.Lock()
 _running = threading.Lock()
 
@@ -113,20 +120,48 @@ def day_candles(code, day):
             for r in (res or {}).get("data") or []]
 
 
-def update(now=None, candles=day_candles):
+def saved_candles(code, day):
+    """day_candles(), kept on disk once read (only finished days are scored, so a day's candles never change)."""
+    f = CANDLES / day.isoformat() / f"{code}.json"
+    try:
+        return [(datetime.fromisoformat(b[0]), *b[1:]) for b in json.loads(f.read_text(encoding="utf-8"))]
+    except (FileNotFoundError, ValueError):
+        pass
+    bars = day_candles(code, day)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps([[b[0].isoformat(), *b[1:]] for b in bars]), encoding="utf-8")
+    return bars
+
+
+def score(rec, bars):
+    """The recommendation as made, with "reverse": the other side, stop loss and target swapped (as Ratio places it)."""
+    stop_pct, target_pct = float(rec["stop_pct"]), float(rec["target_pct"])
+    res = outcome(rec["side"], bars, stop_pct, target_pct)
+    if res:
+        res["reverse"] = outcome(OPPOSITE[rec["side"]], bars, target_pct, stop_pct)
+    return res
+
+
+def _todo(scored, rec):
+    """Not scored yet, or scored before the reverse was kept."""
+    return rec["id"] not in scored or (scored[rec["id"]] is not None and "reverse" not in scored[rec["id"]])
+
+
+def update(now=None, candles=saved_candles):
     """Score the finished recommendations not scored yet.  Returns {"scored", "kept_for_later"}."""
     from paper_trading import angel
 
     now = now or datetime.now(IST)
     with _lock:
         scored = load()
-    todo = [(made, rec) for made, rec in recommendations() if rec["id"] not in scored and finished(made, now)]
+    todo = [(made, rec) for made, rec in recommendations() if _todo(scored, rec) and finished(made, now)]
     fetched, new, later = {}, {}, 0
     for made, rec in todo:
         key = (rec["code"], made.date())
         if key not in fetched:
-            if fetched:
-                _time.sleep(CALL_GAP)
+            on_disk = candles is saved_candles and (CANDLES / key[1].isoformat() / f"{key[0]}.json").exists()
+            if fetched and not on_disk:
+                _time.sleep(CALL_GAP)                         # only between calls that go to Angel One
             try:
                 fetched[key] = candles(rec["code"], made.date())
             except angel.AngelError as exc:
@@ -141,16 +176,14 @@ def update(now=None, candles=day_candles):
             later += 1
             continue
         try:
-            stop_pct, target_pct = float(rec["stop_pct"]), float(rec["target_pct"])
+            new[rec["id"]] = score(rec, after(bars, made))
         except (KeyError, TypeError, ValueError):
             new[rec["id"]] = None
-            continue
-        new[rec["id"]] = outcome(rec["side"], after(bars, made), stop_pct, target_pct)
     if new:
         with _lock:
             scored = {**load(), **new}
             _save(scored)
-        cache.delete(RECORDS_KEY)
+        cache.delete_many([RECORDS_KEY, LEARN_KEY])
     return {"scored": len(new), "kept_for_later": later}
 
 

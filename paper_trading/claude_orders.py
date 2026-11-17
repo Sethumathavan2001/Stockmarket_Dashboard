@@ -87,6 +87,16 @@ def placed_today(account):
     return {(o.company.code, o.side): o for o in qs}
 
 
+def _indices(code):
+    """[{name, group}] of the NSE indices the stock is in (niftyindices.com lists, read once a day); [] if unknown."""
+    from market.index_membership import indices_for
+
+    try:
+        return [{"name": i["name"], "group": i["group"]} for i in indices_for(code)["indices"]]
+    except Exception:                                            # the list still works without the tags
+        return []
+
+
 def _state(account, path=None, board=claude_board):
     data = load_orders(path)
     try:
@@ -103,6 +113,7 @@ def _state(account, path=None, board=claude_board):
         record = {}
     for o in data["orders"]:
         o["record"] = record.get(o["code"])
+        o["indices"] = _indices(o["code"])
         o["caution"] = surveillance.caution(o["code"], nse, refused)
         hit = paper_done(placed, o, made)
         o["placed"] = None if not hit else {
