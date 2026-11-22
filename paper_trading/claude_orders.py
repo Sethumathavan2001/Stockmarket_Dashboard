@@ -10,6 +10,7 @@ angel.ACCOUNTS (Vivek, Sethu - see broker.py).
                                               "stop_pct"?, "target_pct"?, "ratio"?}
   POST /api/paper/claude-orders/refresh/     rebuild the list from current data (background, see claude_board)
   POST /api/paper/claude-orders/connect/     Connect IP: check each account's connection and log in again
+  POST /api/paper/claude-orders/totp/        6-digit code: each account's current Angel One TOTP code
   GET  /claude-orders/history/               every list made (ClaudeOrderList) and every Vivek / Sethu trade
 
 Stop loss / target are percentages from the actual fill (editable on the page; the recommendation's by
@@ -224,6 +225,14 @@ def connect_ip(request):
         ip = out[acc]["route"].get("public_ip")
         out[acc]["refused_on"] = _refused_on(acc, ip) if ip else None
     return JsonResponse({"accounts": out})
+
+
+@require_POST
+def totp(request):
+    """The 6-digit code button: Vivek's and Sethu's current Angel One TOTP codes (no network call - instant)."""
+    resp = JsonResponse({"accounts": angel.totp_codes()})
+    resp["Cache-Control"] = "no-store"
+    return resp
 
 
 @require_POST

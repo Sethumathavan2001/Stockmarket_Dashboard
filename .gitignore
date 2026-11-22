@@ -76,3 +76,7 @@ dist/
 # Django collectstatic output and uploads
 staticfiles/
 media/
+
+# Data exports and analysis reports (large, regenerated locally)
+5m_data.zip
+reports/

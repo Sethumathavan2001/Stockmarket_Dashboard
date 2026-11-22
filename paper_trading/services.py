@@ -584,10 +584,20 @@ def _live_status(df):
     }
 
 
-def live_quote(company):
-    """Light-weight live price for one company (no candle list)."""
-    quote = _live_status(fetch_live_today(company))
+def live_quote(company, levels=False):
+    """Light-weight live price for one company (no candle list).  levels=True adds today's open ("day_open") and the
+    previous trading day's close ("prev_close") - the order pages show the move from each."""
+    df = fetch_live_today(company)
+    quote = _live_status(df)
     quote["company"] = company.code
+    if levels:
+        quote["day_open"] = round(float(df.iloc[0]["open"]), 2) if not df.empty else None
+        try:
+            prev = live_previous_day(company)
+        except Exception as exc:                        # Yahoo down - the price itself still counts
+            logger.warning("previous day for %s failed: %s", company.code, exc)
+            prev = None
+        quote["prev_close"] = round(float(prev["close"]), 2) if prev and prev.get("close") is not None else None
     return quote
 
 

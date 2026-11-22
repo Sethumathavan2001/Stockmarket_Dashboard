@@ -306,14 +306,15 @@ def quotes(request):
     """
     Live prices for several companies at once (the page uses it to value and
     monitor EVERY open position, not just the stock on the chart).
-    GET /api/paper/quotes/?companies=TCS,INFY
+    GET /api/paper/quotes/?companies=TCS,INFY            (&levels=1 adds day_open and prev_close - the order pages)
     """
     codes = [c.strip() for c in request.GET.get("companies", "").split(",") if c.strip()]
     codes = list(dict.fromkeys(codes))[: svc.MAX_QUOTE_COMPANIES]
     found = {c.code: c for c in Company.objects.filter(code__in=codes)}
+    levels = request.GET.get("levels") == "1"
     return JsonResponse(
         {
-            "quotes": {code: svc.live_quote(found[code]) for code in codes if code in found},
+            "quotes": {code: svc.live_quote(found[code], levels=levels) for code in codes if code in found},
             "unknown": [c for c in codes if c not in found],
         }
     )

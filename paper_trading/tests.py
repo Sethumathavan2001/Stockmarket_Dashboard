@@ -1,6 +1,8 @@
 import json
+import os
 import random
 import threading
+import types
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from io import StringIO
@@ -1067,6 +1069,26 @@ class QuotesApiTests(BaseCase):
             q = self.client.get(reverse("paper_trading:quotes"), {"companies": "TST"}).json()["quotes"]["TST"]
         self.assertIsNone(q["ltp"])
         self.assertFalse(q["tradable"])
+
+    def test_levels_add_day_open_and_previous_close_only_when_asked(self):
+        frames = self.frames()
+        with mock.patch.object(svc, "get_market_status", return_value="OPEN"), \
+             mock.patch.object(svc, "fetch_live_today", side_effect=lambda c, use_cache=True: frames[c.code]), \
+             mock.patch.object(svc, "live_previous_day", return_value={"close": 240.0}) as prev:
+            plain = self.client.get(reverse("paper_trading:quotes"), {"companies": "TST"}).json()["quotes"]["TST"]
+            prev.assert_not_called()                                  # the Paper Trading page's poll stays light
+            q = self.client.get(reverse("paper_trading:quotes"), {"companies": "TST", "levels": "1"}).json()["quotes"]["TST"]
+        self.assertNotIn("prev_close", plain)
+        self.assertEqual(q["prev_close"], 240.0)
+        self.assertEqual(q["day_open"], round(float(frames["TST"].iloc[0]["open"]), 2))
+
+    def test_levels_survive_a_failed_previous_day_lookup(self):
+        with mock.patch.object(svc, "get_market_status", return_value="OPEN"), \
+             mock.patch.object(svc, "fetch_live_today", return_value=pd.DataFrame()), \
+             mock.patch.object(svc, "live_previous_day", side_effect=RuntimeError("yahoo down")):
+            q = self.client.get(reverse("paper_trading:quotes"), {"companies": "TST", "levels": "1"}).json()["quotes"]["TST"]
+        self.assertIsNone(q["prev_close"])
+        self.assertIsNone(q["day_open"])
 
 
 class SquareoffTests(BaseCase):
@@ -3023,6 +3045,52 @@ class BoardPoolTests(TestCase):
         self.assertEqual((sent, len(out)), ([50, 50, 20], 120))
 
 
+class TotpCodeTests(TestCase):
+    """The 6-digit code button: each account's Angel One TOTP code, worked out on the server."""
+    SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"          # RFC 6238 test key ("12345678901234567890")
+
+    def test_rfc_6238_vectors_and_pyotp_agree(self):
+        from . import angel
+        import pyotp
+        self.assertEqual(angel.generate_totp(self.SECRET, now=59), ("287082", 1))
+        self.assertEqual(angel.generate_totp(self.SECRET, now=1111111109)[0], "081804")
+        self.assertEqual(angel.generate_totp("gezd gnbv gy3t qojq", now=1000)[0], pyotp.TOTP("GEZDGNBVGY3TQOJQ").at(1000))
+
+    def test_button_on_every_page_and_codes_without_the_secret(self):
+        from . import angel
+        for name in ("claude_orders", "claude_orders2"):
+            self.assertContains(self.client.get(reverse(f"paper_trading:{name}")), 'id="totpBtn"')
+        url = reverse("paper_trading:claude_orders_totp")
+        self.assertEqual(self.client.get(url).status_code, 405)
+        env = {"ANGEL_VIVEK_TOTP_SECRET": self.SECRET, "ANGEL_SETHU_TOTP_SECRET": "not base32!"}
+        with mock.patch.dict(os.environ, env):
+            resp = self.client.post(url)
+        out = resp.json()["accounts"]
+        self.assertEqual(resp["Cache-Control"], "no-store")
+        self.assertRegex(out["vivek"]["code"], r"^\d{6}$")
+        self.assertTrue(1 <= out["vivek"]["seconds"] <= 30)
+        self.assertIsNone(out["sethu"]["code"])
+        self.assertIn("not a valid Base32", out["sethu"]["error"])
+        self.assertNotIn(self.SECRET, resp.content.decode())
+
+    def test_unset_secret(self):
+        with mock.patch.dict(os.environ, {"ANGEL_VIVEK_TOTP_SECRET": ""}):
+            out = self.client.post(reverse("paper_trading:claude_orders_totp")).json()["accounts"]
+        self.assertIn("ANGEL_VIVEK_TOTP_SECRET", out["vivek"]["error"])
+
+
+class OrderChartPopupTests(TestCase):
+    """Hovering a stock name on every Claude Orders page opens today's 5m / 1m chart."""
+
+    def test_every_order_page_has_the_chart_popup(self):
+        candles = reverse("paper_trading:candles", args=["CODE_PLACEHOLDER"])
+        for name in ("claude_orders", "claude_orders2", "claude_orders_chat"):
+            html = self.client.get(reverse(f"paper_trading:{name}")).content.decode()
+            self.assertIn("lightweight-charts@4.1.3", html)
+            self.assertIn('data-chart="${esc(o.id)}"', html)
+            self.assertIn(candles, html)
+
+
 class ConnectIpTests(TestCase):
     """The Connect IP button on both Claude Orders pages."""
 
@@ -3635,3 +3703,82 @@ class ClaudeDebateTests(BaseCase):
         self.assertIn("ANTHROPIC_API_KEY", self.deb._job["error"])
         self.assertFalse(self.deb._job["running"])
         self.deb._job["error"] = None
+
+
+class OpenMoveTests(TestCase):
+    """paper_trading.open_moves: the usual move from the day open, and the stop / target it gives."""
+
+    def setUp(self):
+        from . import open_moves
+        self.om = open_moves
+        open_moves._cache.clear()
+        self.c = Company.objects.create(name="Move Co", code="MOVE.NS")
+        start = datetime(2026, 1, 1).date()
+        # every day: open 100, high 101 (+1% from the open), low 99.5 (-0.5%), close 100.5
+        for i in range(100):
+            DailyData.objects.create(date=start + timedelta(days=i), company=self.c,
+                                     open=D("100"), high=D("101"), low=D("99.5"), close=D("100.5"))
+        # a split-like print and a broken row are left out
+        DailyData.objects.create(date=start + timedelta(days=100), company=self.c,
+                                 open=D("100"), high=D("150"), low=D("99"), close=D("140"))
+        DailyData.objects.create(date=start + timedelta(days=101), company=self.c,
+                                 open=D("100"), high=None, low=D("99"), close=D("100"))
+
+    def test_profile_measures_from_the_open(self):
+        p = self.om.profile(self.c)
+        self.assertEqual(p["days"], 100)
+        self.assertEqual(p["up"]["typical"], 1.0)
+        self.assertEqual(p["down"]["typical"], 0.5)
+        self.assertEqual(p["range"]["typical"], 1.5)
+        self.assertEqual(p["share_of_days"]["up_1pct"], 1.0)
+        self.assertEqual(p["share_of_days"]["up_1.5pct"], 0.0)
+        self.assertEqual(p["share_of_days"]["closed_above_open"], 1.0)
+        self.assertNotIn("_ups", self.om.public(p))
+
+    def test_too_little_history(self):
+        c = Company.objects.create(name="New Co", code="NEW.NS")
+        self.assertIsNone(self.om.profile(c))
+        self.assertIn("error", self.om.plan(c, "BUY", 100, 101, 99, 100))
+
+    def test_buy_plan_levels(self):
+        r = self.om.plan(self.c, "BUY", 100, 100.2, 99.9, 100.1)
+        # stop: beyond the typical 0.5% down move (+0.1) = 99.4, 0.7% away -> raised to the 0.8% floor
+        self.assertEqual(r["stop_pct"], 0.8)
+        self.assertAlmostEqual(r["stop_loss"], 100.1 * 0.992, places=2)
+        # target: the 1-day-in-4 up move from the open (1%)
+        self.assertEqual(r["target"], 101.0)
+        self.assertEqual(r["target_reached_share"], 1.0)
+        self.assertEqual(r["verdict"], "THIN")            # 0.9% room for a 0.8% stop
+
+    def test_sell_plan_capped_by_the_days_range(self):
+        # up 1.2% from the open already: the usual 1.5% range from today's high (99.7) is nearer than the usual
+        # 0.5% down move from the open (99.5), so it sets the target
+        r = self.om.plan(self.c, "SELL", 100, 101.2, 99.9, 101.1)
+        self.assertEqual(r["target"], 99.7)
+        self.assertIn("range", r["target_basis"])
+        self.assertLess(r["target"], r["price"])
+        self.assertGreater(r["stop_loss"], r["price"])
+
+    def test_no_room_once_the_usual_move_is_used(self):
+        r = self.om.plan(self.c, "BUY", 100, 101.2, 99.9, 101.1)
+        self.assertEqual(r["verdict"], "NO ROOM")
+        self.assertIsNone(r["target"])
+
+    def test_debate_tool_and_signal_board_extra(self):
+        from . import claude_debate
+        today = pd.DataFrame([{"timestamp": pd.Timestamp("2026-11-20 09:15", tz="Asia/Kolkata"), "open": 100.0,
+                               "high": 100.2, "low": 99.9, "close": 100.1, "volume": 10}])
+        with mock.patch.object(claude_debate.svc, "fetch_live_today", return_value=today):
+            r = claude_debate.open_move("MOVE.NS")
+            brief = claude_debate.open_move_brief(self.c)
+        self.assertEqual(r["buy"]["target"], 101.0)
+        self.assertEqual(r["sell"]["side"], "SELL")
+        self.assertEqual(brief["buy_plan"]["verdict"], "THIN")
+        day = types.SimpleNamespace(signal_board=None, backdrop=None, live_page=None)
+        self.assertIn("get_open_move_profile", claude_debate._local_tools(day))
+        self.assertIn("get_open_move_profile", claude_debate.JUDGE)
+
+    def test_brief_never_breaks_the_board(self):
+        from . import claude_debate
+        with mock.patch.object(claude_debate.svc, "fetch_live_today", side_effect=RuntimeError("yahoo down")):
+            self.assertIn("error", claude_debate.open_move_brief(self.c))

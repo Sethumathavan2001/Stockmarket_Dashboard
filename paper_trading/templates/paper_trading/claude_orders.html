@@ -6,6 +6,7 @@
 <title>{% if chat %}Claude Chat Orders{% else %}Claude Orders{% if v2 %} 2.0{% endif %}{% endif %}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 <style>
   :root{
     --navy-900:#0B2545; --navy-800:#123B7A; --blue-600:#2F6FED; --blue-50:#EEF3FF;
@@ -56,7 +57,21 @@
   td.top{ vertical-align:top; padding-top:10px; }
   td.num, th.num{ text-align:right; font-family:'JetBrains Mono',monospace; white-space:nowrap; }
   td.stock.buy{ box-shadow:inset 4px 0 0 var(--green); } td.stock.sell{ box-shadow:inset 4px 0 0 var(--red); }
-  .sym{ font-weight:700; font-size:14px; } .co{ font-size:11.5px; color:var(--text-muted); }
+  .sym{ font-weight:700; font-size:14px; }
+  .sym[data-chart]{ cursor:zoom-in; text-decoration:underline dotted var(--text-muted); text-underline-offset:3px; }
+  .sym[data-chart]:hover{ color:var(--blue-600); }
+  .cpop{ position:fixed; z-index:60; width:560px; max-width:calc(100vw - 24px); background:#fff; border:1px solid var(--border);
+         border-radius:10px; box-shadow:0 14px 34px rgba(11,37,69,.22); padding:10px 12px 8px; }
+  .cpop-head{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+  .cpop-head .t{ font-weight:700; font-size:14px; color:var(--navy-900); }
+  .cpop-head .seg{ margin-left:auto; display:flex; border:1px solid var(--border); border-radius:6px; overflow:hidden; }
+  .cpop-head .seg button{ border:0; background:#fff; padding:3px 10px; font:inherit; font-size:12px; font-weight:600; color:var(--text-muted); cursor:pointer; }
+  .cpop-head .seg button.on{ background:var(--navy-800); color:#fff; }
+  .cpop-chart{ height:300px; position:relative; }
+  .cpop-msg{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-size:12.5px; color:var(--text-muted); background:#fff; }
+  .cpop-legend{ display:flex; flex-wrap:wrap; gap:4px 12px; font-size:11px; color:var(--text-muted); margin-top:6px; }
+  .cpop-legend i{ display:inline-block; width:14px; height:0; border-top:2px solid; vertical-align:middle; margin-right:4px; }
+  .cpop-legend i.dash{ border-top-style:dashed; } .co{ font-size:11.5px; color:var(--text-muted); }
   .record{ display:inline-flex; gap:6px; margin:3px 0 2px; font-size:11.5px; font-weight:600; }
   .record .p{ color:#15803d; } .record .l{ color:#b91c1c; } .record.none{ color:var(--text-muted); font-weight:400; }
   .both{ margin:3px 0 2px; font-size:11px; line-height:1.5; color:var(--text-muted); }
@@ -138,6 +153,16 @@
   .bulk-msg{ font-size:12.5px; color:var(--navy-800); }
   .route{ font-size:10.5px; margin-top:3px; font-family:'JetBrains Mono',monospace; color:var(--text-muted); }
   .route.bad{ color:var(--red-dark); font-family:inherit; }
+  .totp{ display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; margin-top:12px; padding:10px 14px; border:1px solid var(--border); border-radius:8px; background:var(--panel); }
+  .totp .acc{ display:flex; align-items:center; gap:8px; }
+  .totp .nm{ font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.05em; color:var(--navy-800); }
+  .totp .code{ font-family:'JetBrains Mono',monospace; font-size:24px; font-weight:800; letter-spacing:.12em; color:var(--navy-900);
+               background:#fff; border:1px solid var(--border); border-radius:6px; padding:2px 10px; cursor:pointer; }
+  .totp .code:hover{ border-color:var(--blue-600); }
+  .totp .left{ font-size:12px; font-weight:700; color:var(--text-muted); min-width:34px; }
+  .totp .left.low{ color:var(--red-dark); }
+  .totp .err{ font-size:12px; color:var(--red-dark); }
+  .totp .x{ margin-left:auto; }
   .why{ font-size:12px; color:var(--text-muted); line-height:1.5; max-width:340px; }
   .why b{ color:var(--text); font-weight:600; }
   details summary{ cursor:pointer; font-size:12px; color:var(--blue-600); font-weight:600; margin-top:4px; }
@@ -169,6 +194,7 @@
       {% if not chat %}<button class="btn refresh" id="refreshBtn" type="button" title="Re-run {% if v2 %}the 2.0 signal board{% else %}the signal board{% endif %} on current data (takes a minute or two)">↻ Refresh orders</button>{% endif %}
       <button class="btn ghost" id="ratioBtn" type="button" aria-pressed="false" title="Reverse every order: SELL becomes BUY, BUY becomes SELL, and stop loss and target swap. Press again to undo.">Ratio</button>
       <button class="btn ghost" id="connectBtn" type="button" title="Check each account's connection and public IP, then log in to Angel One again">Connect IP</button>
+      <button class="btn ghost" id="totpBtn" type="button" title="Show Vivek's and Sethu's current Angel One 6-digit TOTP codes (click a code to copy it)">6-digit code</button>
       <a class="btn ghost" href="{% url 'paper_trading:page2' %}">Open Paper Trading 2 →</a>
       <a class="btn ghost" href="{% url 'paper_trading:claude_orders_history' %}" title="Every order list made, and every Vivek / Sethu trade">History →</a>
     </div>
@@ -194,6 +220,7 @@
   <div class="progress" id="progress" hidden><div id="progressText"></div><div class="track"><div class="fill" id="progressFill" style="width:0"></div></div></div>
   <div class="notice" id="notice" hidden></div>
   <div class="notice warn" id="ratioNote" hidden>Ratio is on: every order below is reversed from the recommendation, with stop loss and target swapped. The reasons on the right still describe the original recommendation.</div>
+  <div class="totp" id="totpBox" hidden></div>
   <div class="connect" id="connectBox" hidden></div>
 
   <div class="card">
@@ -263,6 +290,7 @@ const URLS = {
   refresh: "{% url 'paper_trading:claude_orders2_refresh' %}",{% else %}state: "{% url 'paper_trading:claude_orders_state' %}", place: "{% url 'paper_trading:claude_orders_place' %}",
   refresh: "{% url 'paper_trading:claude_orders_refresh' %}",{% endif %} wallets: "{% url 'paper_trading:claude_orders_wallets' %}",
   exit: "{% url 'paper_trading:claude_orders_exit' %}", connect: "{% url 'paper_trading:claude_orders_connect' %}",
+  totp: "{% url 'paper_trading:claude_orders_totp' %}", candles: "{% url 'paper_trading:candles' 'CODE_PLACEHOLDER' %}",
   quotes: "{% url 'paper_trading:quotes' %}", page2: "{% url 'paper_trading:page2_live' 'CODE_PLACEHOLDER' %}",
   candle: "{% url 'candle_predictor_page' %}",
 };
@@ -314,7 +342,7 @@ function indexTags(o) {
   if (!ix.length) return '<div class="ix"><span class="none" title="Not in any of the NIFTY broad or sector indices tracked here">No NIFTY index</span></div>';
   return `<div class="ix" title="NSE indices this stock is in (niftyindices.com)">${ix.map((i) => `<span class="${i.group === 'sector' ? 'sector' : ''}">${esc(i.name)}</span>`).join('')}</div>`;
 }
-const LTP = {}, EDIT = {}, MSG = {};          // EDIT["<order id>|<account>"] = {qty, stop, target}
+const LTP = {}, PREV = {}, OPEN = {}, EDIT = {}, MSG = {};     // PREV / OPEN: previous close, today's open          // EDIT["<order id>|<account>"] = {qty, stop, target}
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const safe = (u) => (/^https?:\/\//i.test(u || '') ? u : null);
@@ -393,6 +421,152 @@ $('connectBtn').addEventListener('click', async () => {
   } catch (e) { toast(e.message || 'Connect failed.', 'error'); }
   btn.disabled = false; btn.textContent = 'Connect IP';
 });
+
+/* ---------------- 6-digit code: each account's Angel One TOTP, with a countdown; renews itself for 5 minutes ---------------- */
+const TOTP = { until: 0, ends: 0, timer: null, busy: false };
+async function loadTotp() {
+  if (TOTP.busy) return;
+  TOTP.busy = true;
+  try {
+    const r = await fetch(URLS.totp, { method: 'POST', headers: { 'X-CSRFToken': csrf() }, cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Could not get the codes.');
+    const left = Object.values(d.accounts).map((a) => a.seconds).filter(Boolean);
+    TOTP.ends = Date.now() + (left.length ? Math.min(...left) : 30) * 1000;
+    $('totpBox').innerHTML = Object.values(d.accounts).map((a) => a.code
+      ? `<span class="acc"><span class="nm">${esc(a.name)}</span><span class="code" data-code="${esc(a.code)}" title="Click to copy">${esc(a.code)}</span></span>`
+      : `<span class="acc"><span class="nm">${esc(a.name)}</span><span class="err">${esc(a.error || 'no code')}</span></span>`).join('') +
+      '<span class="left" id="totpLeft"></span><button class="btn ghost x" id="totpClose" type="button">Hide</button>';
+    $('totpBox').hidden = false;
+    $('totpClose').onclick = stopTotp;
+    tickTotp();
+  } catch (e) { toast(e.message || 'Could not get the codes.', 'error'); }
+  TOTP.busy = false;
+}
+function tickTotp() {
+  const s = Math.max(0, Math.ceil((TOTP.ends - Date.now()) / 1000)), el = $('totpLeft');
+  if (el) { el.textContent = `${s}s`; el.classList.toggle('low', s <= 5); }
+  if (s === 0) { if (Date.now() < TOTP.until) loadTotp(); else stopTotp(); }
+}
+function stopTotp() {
+  clearInterval(TOTP.timer); TOTP.timer = null; TOTP.until = 0;
+  $('totpBox').hidden = true; $('totpBox').innerHTML = '';
+}
+$('totpBtn').addEventListener('click', () => {
+  TOTP.until = Date.now() + 5 * 60 * 1000;                  // keep renewing for 5 minutes, then hide
+  if (!TOTP.timer) TOTP.timer = setInterval(tickTotp, 250);
+  loadTotp();
+});
+$('totpBox').addEventListener('click', async (ev) => {
+  const c = ev.target.closest('.code');
+  if (!c) return;
+  try { await navigator.clipboard.writeText(c.dataset.code); toast(`Copied ${c.dataset.code}`, 'success'); }
+  catch (e) { toast('Copy failed - select the code instead.', 'error'); }
+});
+
+/* ---------------- chart popup: hover a stock name for today's 5m / 1m candles with the order's levels ---------------- */
+const CP = { el: null, chart: null, series: null, lines: [], order: null, interval: '5m', showT: null, hideT: null, req: 0, cache: {} };
+const CP_SHIFT = 19800;                           // +5:30 - the chart's (UTC) axis then reads as IST
+const CP_TTL = 60000;                             // candles kept a minute in the page
+function cpBuild() {
+  if (CP.el) return;
+  CP.el = document.createElement('div');
+  CP.el.className = 'cpop'; CP.el.hidden = true; CP.el.setAttribute('role', 'dialog');
+  CP.el.innerHTML = `<div class="cpop-head"><span class="t" id="cpTitle"></span><span class="co" id="cpSub"></span>
+      <div class="seg" role="group" aria-label="Candle interval"><button type="button" data-iv="5m">5m</button><button type="button" data-iv="1m">1m</button></div></div>
+    <div class="cpop-chart" id="cpChart"><div class="cpop-msg" id="cpMsg">Loading…</div></div>
+    <div class="cpop-legend" id="cpLegend"></div>`;
+  document.body.appendChild(CP.el);
+  CP.el.addEventListener('mouseenter', () => clearTimeout(CP.hideT));
+  CP.el.addEventListener('mouseleave', cpHideSoon);
+  CP.el.querySelectorAll('[data-iv]').forEach((b) => b.addEventListener('click', () => { CP.interval = b.dataset.iv; cpLoad(); }));
+  if (window.LightweightCharts) {
+    CP.chart = LightweightCharts.createChart(document.getElementById('cpChart'), {
+      height: 300, width: 536,
+      layout: { background: { type: 'solid', color: '#FFFFFF' }, textColor: '#64748B', fontFamily: 'JetBrains Mono, monospace', fontSize: 10 },
+      grid: { vertLines: { color: '#F1F4F9' }, horzLines: { color: '#EEF2F7' } },
+      rightPriceScale: { borderColor: '#E3E8F0', scaleMargins: { top: 0.08, bottom: 0.22 } },
+      timeScale: { borderColor: '#E3E8F0', timeVisible: true, secondsVisible: false, rightOffset: 4 },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    });
+    CP.series = CP.chart.addCandlestickSeries({ upColor: '#0EA968', downColor: '#E5484D', borderVisible: false, wickUpColor: '#0EA968', wickDownColor: '#E5484D',
+      autoscaleInfoProvider: (orig) => {           // keep the stop / target / previous close lines in view
+        const r = orig(); const extra = CP.lines.map((l) => l.options().price);
+        if (!r || !r.priceRange || !extra.length) return r;
+        return { priceRange: { minValue: Math.min(r.priceRange.minValue, ...extra), maxValue: Math.max(r.priceRange.maxValue, ...extra) }, margins: r.margins };
+      } });
+    CP.vol = CP.chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
+    CP.chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  }
+}
+function cpPlace(anchor) {
+  const r = anchor.getBoundingClientRect(), w = CP.el.offsetWidth || 560, h = CP.el.offsetHeight || 380;
+  let left = r.right + 12, top = r.top - 20;
+  if (left + w > window.innerWidth - 12) left = Math.max(12, r.left - w - 12);
+  if (left < 12) left = 12;
+  if (top + h > window.innerHeight - 12) top = window.innerHeight - h - 12;
+  CP.el.style.left = left + 'px'; CP.el.style.top = Math.max(12, top) + 'px';
+}
+function cpShow(anchor) {
+  const o = (ST.orders || []).find((x) => x.id === anchor.dataset.chart);
+  if (!o) return;
+  cpBuild(); clearTimeout(CP.hideT);
+  CP.order = o; CP.el.hidden = false; cpPlace(anchor);
+  if (CP.chart) CP.chart.applyOptions({ width: CP.el.querySelector('#cpChart').clientWidth });
+  cpLoad();
+}
+function cpHideSoon() { clearTimeout(CP.showT); CP.hideT = setTimeout(() => { if (CP.el) CP.el.hidden = true; }, 250); }
+async function cpFetch(code, iv) {
+  const k = code + '|' + iv, hit = CP.cache[k];
+  if (hit && Date.now() - hit.at < CP_TTL) return hit.d;
+  const url = URLS.candles.replace('CODE_PLACEHOLDER', encodeURIComponent(code)) + '?mode=live' + (iv === '1m' ? '&interval=1m' : '');
+  const r = await fetch(url); const d = await r.json();
+  if (!r.ok) throw new Error(d.error || 'No chart data.');
+  CP.cache[k] = { at: Date.now(), d };
+  return d;
+}
+async function cpLoad() {
+  const o = CP.order, iv = CP.interval, req = ++CP.req, msg = document.getElementById('cpMsg');
+  CP.el.querySelectorAll('[data-iv]').forEach((b) => b.classList.toggle('on', b.dataset.iv === iv));
+  document.getElementById('cpTitle').textContent = o.code.replace('.NS', '');
+  document.getElementById('cpSub').textContent = `${o.name} · ${o.side} · today ${iv}`;
+  if (!CP.chart) { msg.textContent = 'The chart library did not load.'; msg.hidden = false; return; }
+  msg.textContent = 'Loading…'; msg.hidden = false;
+  let d, prev = null;
+  try {
+    d = await cpFetch(o.code, iv);
+    if (iv === '1m') { try { prev = (await cpFetch(o.code, '5m')).previous_day; } catch (e) {} } else prev = d.previous_day;
+  } catch (e) { if (req === CP.req) msg.textContent = e.message || 'No chart data.'; return; }
+  if (req !== CP.req) return;                     // a newer hover / interval won
+  const bars = (d.candles || []).map((c) => ({ time: Math.floor(Date.parse(c.x) / 1000) + CP_SHIFT, open: c.o, high: c.h, low: c.l, close: c.c, v: c.v }));
+  CP.series.setData(bars.map(({ v, ...b }) => b));
+  CP.vol.setData(bars.map((b) => ({ time: b.time, value: b.v || 0, color: b.close >= b.open ? 'rgba(14,169,104,.35)' : 'rgba(229,72,77,.35)' })));
+  CP.lines.forEach((l) => CP.series.removePriceLine(l)); CP.lines = [];
+  const add = (price, color, title, dashed) => { if (price) CP.lines.push(CP.series.createPriceLine({ price: +price, color, lineWidth: 1,
+    lineStyle: dashed ? LightweightCharts.LineStyle.Dashed : LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title })); };
+  add(o.price_at, '#2F6FED', 'Entry'); add(o.stop, '#E5484D', 'Stop'); add(o.target, '#0EA968', 'Target');
+  if (prev) add(prev.close, '#94A3B8', 'Prev close', true);
+  if (bars.length) add(bars[0].open, '#CA8A04', 'Day open', true);
+  CP.chart.timeScale().fitContent();
+  document.getElementById('cpLegend').innerHTML =
+    `<span><i style="border-color:#2F6FED"></i>Entry ${inr(o.price_at)}</span><span><i style="border-color:#E5484D"></i>Stop ${inr(o.stop)}</span>`
+    + `<span><i style="border-color:#0EA968"></i>Target ${inr(o.target)}</span>`
+    + (prev ? `<span><i class="dash" style="border-color:#94A3B8"></i>Prev close ${inr(prev.close)}</span>` : '')
+    + (bars.length ? `<span><i class="dash" style="border-color:#CA8A04"></i>Day open ${inr(bars[0].open)}</span>` : '')
+    + `<span>${bars.length} candles${bars.length ? ' to ' + hm(new Date((bars[bars.length - 1].time - CP_SHIFT) * 1000).toISOString()) : ''}</span>`;
+  msg.hidden = bars.length > 0;
+  if (!bars.length) msg.textContent = 'No candles for today yet.';
+}
+$('rows').addEventListener('mouseover', (ev) => {
+  const s = ev.target.closest('.sym[data-chart]');
+  if (!s || (CP.el && !CP.el.hidden && CP.order && CP.order.id === s.dataset.chart)) { if (s) clearTimeout(CP.hideT); return; }
+  clearTimeout(CP.showT); clearTimeout(CP.hideT);
+  CP.showT = setTimeout(() => cpShow(s), 220);    // a short pause, so sweeping the mouse across the list doesn't flash charts
+});
+$('rows').addEventListener('mouseout', (ev) => { if (ev.target.closest('.sym[data-chart]')) cpHideSoon(); });
+$('rows').addEventListener('click', (ev) => { const s = ev.target.closest('.sym[data-chart]'); if (s) cpShow(s); });   // touch screens
+$('rows').addEventListener('focusin', (ev) => { const s = ev.target.closest('.sym[data-chart]'); if (s) cpShow(s); });
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && CP.el) CP.el.hidden = true; });
 
 let wasRunning = false, pollTimer = null;
 function renderRefresh() {
@@ -486,16 +660,23 @@ function accountRow(o, a, first, last) {
   const why = o.reasons.map((r) => `<b>${esc(r.signal)}:</b> ${esc(r.detail)}`).join('<br>');
   const news = o.news.length ? `<details><summary>News (${o.news.length})</summary><ul class="news">${o.news.map((n) => {
     const u = safe(n.url); return `<li>${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(n.title)}</a>` : esc(n.title)} <span class="co">· ${esc(n.source || '')}</span></li>`; }).join('')}</ul></details>` : '';
-  const move = LTP[o.code] != null ? (LTP[o.code] / o.price_at - 1) * 100 : null;
+  const cmp = LTP[o.code];
+  const pct = (from, label) => {                    // the current market price's move from one level, labelled
+    if (cmp == null || !from) return '';
+    const m = (cmp / from - 1) * 100;
+    return `<div class="co ${m > 0 ? 'up' : m < 0 ? 'down' : ''}" title="${esc(label)} ${inr(from)} → now ${inr(cmp)}">${m > 0 ? '+' : ''}${m.toFixed(2)}% ${esc(label)}</div>`;
+  };
+  const moves = cmp == null ? '<div class="co">live</div>'
+    : pct(o.price_at, 'since entry') + pct(PREV[o.code], 'vs prev close') + pct(OPEN[o.code], 'vs day open');
   const head = first ? `
-    <td class="stock top ${side}" rowspan="3"><div class="sym">${esc(o.code.replace('.NS', ''))}</div>${IS_V2 ? bothWaysTag(o) : recordTag(o)}<div class="co">${esc(o.name)}</div><div class="co">${esc(o.sector)}</div>
+    <td class="stock top ${side}" rowspan="3"><div class="sym" data-chart="${esc(o.id)}" tabindex="0" title="Hover for today's chart">${esc(o.code.replace('.NS', ''))}</div>${IS_V2 ? bothWaysTag(o) : recordTag(o)}<div class="co">${esc(o.name)}</div><div class="co">${esc(o.sector)}</div>
       ${o.caution ? `<div class="caution" title="${esc(o.caution)}">⚠ ${esc(o.caution)} Real orders ask for your consent to the exchange's caution.</div>` : ''}
       <div class="status"><a href="${URLS.candle}?company=${encodeURIComponent(o.code)}">Candle Predictor</a></div></td>
     <td class="top" rowspan="3"><span class="pill ${side}">${o.side}</span> <span class="pill conv ${o.conviction === 'Higher' ? 'high' : ''}">${esc(o.conviction)}</span>
       ${indexTags(o)}
       <div class="co" style="margin-top:4px">Intraday · exit by ${esc(o.square_off_by)}</div><div class="co">${o.ratio ? 'ratio' : 'rec.'} stop ${o.stop_pct.toFixed(2)}% · target ${o.target_pct.toFixed(2)}%</div>${o.ratio ? `<div class="co">Recommended: ${esc(o.rec_side)}</div>` : ''}</td>
     <td class="num top" rowspan="3">${inr(o.price_at)}<div class="co">${hm(o.price_time)}</div>
-      <div style="margin-top:6px"><b>${LTP[o.code] != null ? inr(LTP[o.code]) : '—'}</b></div><div class="co ${move > 0 ? 'up' : move < 0 ? 'down' : ''}">${move != null ? (move > 0 ? '+' : '') + move.toFixed(2) + '% since' : 'live'}</div></td>` : '';
+      <div style="margin-top:6px"><b>${cmp != null ? inr(cmp) : '—'}</b></div>${moves}</td>` : '';
   const tail = first ? `<td class="top" rowspan="3"><div class="why">${why}</div>${news}</td>` : '';
   return `<tr class="${last ? 'last' : ''}">${head}
     <td><span class="acct ${a.key}"><i></i>${esc(a.name)}</span> ${a.real ? '<span class="real">REAL</span>' : ''}</td>
@@ -561,9 +742,13 @@ async function refreshQuotes() {
   const codes = [...new Set(ST.orders.map((o) => o.code))];
   if (!codes.length) { render(); return; }
   try {
-    const r = await fetch(`${URLS.quotes}?companies=${encodeURIComponent(codes.join(','))}`);
+    const r = await fetch(`${URLS.quotes}?levels=1&companies=${encodeURIComponent(codes.join(','))}`);
     const d = await r.json();
-    Object.entries(d.quotes || {}).forEach(([c, q]) => { if (q.ltp != null) LTP[c] = q.ltp; });
+    Object.entries(d.quotes || {}).forEach(([c, q]) => {
+      if (q.ltp != null) LTP[c] = q.ltp;
+      if (q.prev_close != null) PREV[c] = q.prev_close;
+      if (q.day_open != null) OPEN[c] = q.day_open;
+    });
     $('quoteTime').textContent = 'Live prices updated ' + new Date().toLocaleTimeString('en-IN', { hour12: false, timeZone: 'Asia/Kolkata' });
   } catch (e) { $('quoteTime').textContent = 'Live prices unavailable right now'; }
   render();

@@ -239,6 +239,34 @@ def trade_time(quote):
         return None
 
 
+def generate_totp(secret, interval=30, digits=6, now=None):
+    """(6-digit code, seconds until it changes) for a Base32 TOTP secret - the same code pyotp gives at login."""
+    import base64, hashlib, hmac, struct
+    secret = secret.strip().replace(" ", "").upper()
+    key = base64.b32decode(secret + "=" * ((8 - len(secret) % 8) % 8))
+    now = int(_time.time() if now is None else now)
+    digest = hmac.new(key, struct.pack(">Q", now // interval), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
+    return str(code % (10 ** digits)).zfill(digits), interval - now % interval
+
+
+def totp_codes():
+    """The 6-digit code button: each account's current TOTP code from its .env secret (the secret never leaves here)."""
+    out = {}
+    for acc, name in ACCOUNTS.items():
+        secret = config(acc)[0]["TOTP_SECRET"]
+        if not secret:
+            out[acc] = {"name": name, "code": None, "error": f"Not set up - add {env_name(acc, 'TOTP_SECRET')} to .env"}
+            continue
+        try:
+            code, left = generate_totp(secret)
+            out[acc] = {"name": name, "code": code, "seconds": left, "error": None}
+        except (ValueError, TypeError):                       # binascii.Error is a ValueError
+            out[acc] = {"name": name, "code": None, "error": f"{env_name(acc, 'TOTP_SECRET')} is not a valid Base32 secret"}
+    return out
+
+
 def connect(account):
     """The Connect IP button: check this account's connection and public IP from scratch, then log in again."""
     if not configured(account):
