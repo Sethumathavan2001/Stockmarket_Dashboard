@@ -9,7 +9,7 @@
 {% endcomment %}
 {% with current=request.resolver_match.url_name app=request.resolver_match.app_name %}
 <style>
-  :root{ --site-top-h:124px; }
+  :root{ --site-top-h:132px; }
   .site-top{ position:sticky; top:0; z-index:30; width:100%; }
   .site-ticker{
     box-sizing:border-box; width:100%; height:32px; margin:0; padding:0 28px;
@@ -31,6 +31,18 @@
   .site-tk-sep{ width:1px; height:14px; background:rgba(255,255,255,.14); flex:none; }
   .site-tk-msg{ color:rgba(255,255,255,.55); }
   .site-tk-item{ border-radius:5px; padding:3px 6px; margin:0 -6px; }
+  /* change from the previous close and from today's open, stacked so each index stays narrow */
+  .site-ticker{ height:36px; justify-content:space-between; gap:12px; padding:0 20px; }
+  .site-tk-item{ align-items:center; }
+  .site-tk-chgs{ display:inline-flex; flex-direction:column; gap:2px; line-height:1.05; }
+  .site-tk-chgs .site-tk-chg{ font-size:11px; }
+  .site-tk-chg em{ font-style:normal; font-family:'Inter',system-ui,sans-serif; font-size:9.5px; font-weight:600;
+    letter-spacing:.03em; color:rgba(255,255,255,.5); display:inline-block; min-width:28px; margin-right:3px; }
+  /* still too wide for the screen: drop the points (kept in the tooltip), then shrink the text */
+  .site-ticker.fit1 .site-tk-pts, .site-ticker.fit1 .site-tk-tag{ display:none; }
+  .site-ticker.fit2{ font-size:11.5px; gap:9px; padding:0 12px; }
+  .site-ticker.fit2 .site-tk-chgs .site-tk-chg{ font-size:10px; }
+  .site-ticker.fit2 .site-tk-chg em{ min-width:24px; }
   .site-tk-item[data-key]{ cursor:pointer; }
   .site-tk-item.closed{ opacity:.68; }
   .site-tk-item[data-key]:hover, .site-tk-item.on{ background:rgba(255,255,255,.1); }
@@ -212,20 +224,46 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   function fill(strip, d, compact) {
     const items = (d.indices || []).filter((i) => i.last != null).map((i) => {
-      const cls = i.change > 0 ? 'up' : i.change < 0 ? 'down' : 'flat', arrow = i.change > 0 ? '▲' : i.change < 0 ? '▼' : '';
       const tip = [`${i.name}`, i.open != null ? `Open ${nf.format(i.open)} · High ${nf.format(i.high)} · Low ${nf.format(i.low)}` : '',
         i.prev_close != null ? `Previous close ${nf.format(i.prev_close)} · change ${i.change > 0 ? '+' : ''}${nf.format(i.change)}` : '',
+        i.open ? `From the open ${i.last - i.open > 0 ? '+' : ''}${nf.format(i.last - i.open)} (${i.last - i.open > 0 ? '+' : ''}${((i.last / i.open - 1) * 100).toFixed(2)}%)` : '',
         i.advances != null ? `Advances ${i.advances} · Declines ${i.declines}` : '',
         i.tag ? `Market closed - ${i.tag}` : '', i.delayed ? 'Delayed about 15 minutes (Yahoo)' : `Source ${i.source}${i.time ? ', ' + i.time : ''}`, i.stale ? 'Last known value - source unavailable' : '']
         .filter(Boolean).join('\n');
       return `<span class="site-tk-item${compact && i.tag ? ' closed' : ''}" ${i.key ? `data-key="${esc(i.key)}" tabindex="0" role="button" aria-label="${esc(i.short)} chart"` : ''} title="${esc(tip)}"><span class="site-tk-name">${esc(i.short)}</span>
         <span class="site-tk-last">${nf.format(i.last)}</span>
-        <span class="site-tk-chg ${cls}">${arrow} ${compact ? '' : `${i.change > 0 ? '+' : ''}${nf.format(i.change)} (`}${i.pct > 0 ? '+' : ''}${i.pct.toFixed(2)}%${compact ? '' : ')'}</span>
+        <span class="site-tk-chgs">${chg('Prev', i.change, i.pct, compact)}${i.open ? chg('Open', i.last - i.open, (i.last / i.open - 1) * 100, compact) : ''}</span>
         ${i.delayed && !compact ? '<span class="site-tk-tag">15m delay</span>' : ''}${i.stale ? '<span class="site-tk-tag">stale</span>' : ''}</span>`;
     });
     strip.querySelectorAll('.site-tk-item, .site-tk-sep, .site-tk-msg').forEach((n) => n.remove());
     strip.insertAdjacentHTML('beforeend', items.length ? items.join('<span class="site-tk-sep"></span>') : '<span class="site-tk-msg">Indices unavailable right now</span>');
+    fit(strip);
   }
+  // one change line: "Prev ▲ +452.95 (+1.79%)" - the points are left out in the compact (world) strip
+  function chg(label, pts, pct, compact) {
+    const cls = pts > 0 ? 'up' : pts < 0 ? 'down' : 'flat', arrow = pts > 0 ? '▲' : pts < 0 ? '▼' : '';
+    const sg = (v) => (v > 0 ? '+' : '');
+    return `<span class="site-tk-chg ${cls}"><em>${label}</em>${arrow} ${compact ? '' : `<span class="site-tk-pts">${sg(pts)}${nf.format(pts)} </span>`}${compact ? '' : '('}${sg(pct)}${pct.toFixed(2)}%${compact ? '' : ')'}</span>`;
+  }
+  // make the indices fit the page width: drop the points first, then shrink the text
+  function fit(strip) {
+    strip.classList.remove('fit1', 'fit2');
+    for (const c of ['fit1', 'fit2']) {
+      if (strip.scrollWidth <= strip.clientWidth) break;
+      strip.classList.add(c);
+    }
+  }
+  // whatever still does not fit: the mouse wheel over a strip scrolls it sideways, so the hidden indices on the
+  // right slide into view; at either end the wheel scrolls the page as usual
+  strips.forEach((s) => s.addEventListener('wheel', (e) => {
+    const d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    const max = s.scrollWidth - s.clientWidth;
+    if (max <= 0 || (d < 0 && s.scrollLeft <= 0) || (d > 0 && s.scrollLeft >= max - 1)) return;
+    e.preventDefault();
+    s.scrollLeft += d;
+  }, { passive: false }));
+  let fitT = null;
+  window.addEventListener('resize', () => { clearTimeout(fitT); fitT = setTimeout(() => strips.forEach(fit), 120); });
   function render(d) {
     const open = d.market_status === 'OPEN';
     status.className = 'site-tk-status' + (open ? ' open' : '');
