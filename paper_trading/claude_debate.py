@@ -41,7 +41,6 @@ from prediction.market_time import IST, get_market_status
 from . import claude_board as board
 from . import claude_board2 as b2
 from . import claude_chat
-from . import open_moves
 from . import services as svc
 
 log = logging.getLogger(__name__)
@@ -77,6 +76,7 @@ class Day:
         self.pdl = {r["nsecode"] for r in self.live.get("pdl_data", [])}
         self.oi = {r["symbol"]: r for r in self.live.get("open_intrest") or [] if r.get("symbol")}
         cands, why = board.candidates(self.live, fresh_news=False)
+        cands, why = b2.add_candidates(cands, why, b2.oi_reasons(self.oi))          # + open interest spurts
         self.why = {c: [w for w in why[c] if w.startswith("Live")] for c in cands}
         self.codes = [c for c in cands if self.why[c]][:LIVE_ROWS]            # the Live page's stocks only
         self.info = {c.code: c for c in Company.objects.filter(code__in=self.codes)}
@@ -118,7 +118,6 @@ class Day:
                     "active_patterns": s.get("active"),
                     "news": [{"title": n.get("title"), "label": n.get("label"), "source": n.get("source")}
                              for n in (s.get("forecast") or {}).get("news_items", [])],
-                    "open_move": open_move_brief(c),
                     "note": ("board_decision is this app's own rule-based call (WATCH = not enough agreement). In its "
                              "one-year replay, picks with Stock Behaviour or a reliable pattern on their side, and "
                              "global markets agreeing, were the ones that made money."),
@@ -150,45 +149,6 @@ class Day:
         }
 
 
-def open_move(company_code):
-    """The stock's usual move from the day open over the last year, and the stop / target it gives for a BUY and a
-    SELL at the live price now."""
-    c = tools.find_company(company_code)
-    prof = open_moves.profile(c)
-    if prof is None:
-        return {"code": c.code, "error": f"under {open_moves.MIN_DAYS} days of daily history"}
-    df = svc.fetch_live_today(c)
-    if df.empty:
-        return {"code": c.code, "profile": open_moves.public(prof), "error": "no candles today - no live plan"}
-    o, h, l, p = (float(df.iloc[0]["open"]), float(df["high"].max()), float(df["low"].min()), float(df.iloc[-1]["close"]))
-    return {"code": c.code, "profile": open_moves.public(prof),
-            "buy": open_moves.plan(c, "BUY", o, h, l, p), "sell": open_moves.plan(c, "SELL", o, h, l, p),
-            "how_to_use": ("Measured from the day OPEN, not the previous close. 'typical' = the median day, "
-                           "'one_day_in_4' / 'one_day_in_10' = the 75th / 90th percentile. A target beyond the "
-                           "stock's one_day_in_4 reach, or a stop inside its typical noise, goes against its own "
-                           "history. *_reached_share = of past days that had already moved as far as today, the "
-                           "share whose high (or low) went on to that level - daily candles, so not the order of "
-                           "the high and the low within the day.")}
-
-
-def open_move_brief(c):
-    """The open-move plan in a few numbers for the signal board; never fails the board."""
-    try:
-        r = open_move(c.code)
-    except Exception as exc:                                   # noqa: BLE001 - a missing extra, not a broken board
-        log.warning("open move for %s failed: %s", c.code, exc)
-        return {"error": f"{type(exc).__name__}: {exc}"}
-    if "buy" not in r:
-        return r
-    pr = r["profile"]
-    keep = ("verdict", "stop_loss", "stop_pct", "target", "target_pct", "reward_to_risk", "target_reached_share",
-            "stop_reached_share", "notes")
-    return {"usual_up_from_open": pr["up"], "usual_down_from_open": pr["down"], "days": pr["days"],
-            "today_so_far": r["buy"].get("today_so_far"),
-            "buy_plan": {k: r["buy"].get(k) for k in keep}, "sell_plan": {k: r["sell"].get(k) for k in keep},
-            "more": "get_open_move_profile has the full profile and the basis of each level"}
-
-
 def track_record(company_code):
     """How this stock did when the Claude Orders pages listed it before."""
     from . import claude_record
@@ -214,13 +174,6 @@ def _local_tools(day):
         "get_live_page": (day.live_page, tools._tool(
             "get_live_page", "The Live page as read for this debate: top gainers / losers, most active by value and "
             "volume, the previous-day high / low + VWAP scans and open-interest spurts.")),
-        "get_open_move_profile": (open_move, tools._tool(
-            "get_open_move_profile", "How far this stock usually goes above and below its DAY OPEN (not the previous "
-            "close) over the last year - typical, 1-day-in-4 and 1-day-in-10 moves, the share of days reaching "
-            "0.5/1/1.5/2%, the last 3 months - and, from today's open / high / low / live price, a BUY and a SELL "
-            "plan: a stop outside the stock's usual noise, a target inside its usual reach, reward-to-risk, how "
-            "often past days reached each level, and a verdict (OK / THIN / NO ROOM). Use it to set every stop and "
-            "target.", {"company_code": tools._CODE}, ["company_code"])),
         "get_track_record": (track_record, tools._tool(
             "get_track_record", "How earlier Claude Orders picks of this stock ended (profit / loss / flat counts).",
             {"company_code": tools._CODE}, ["company_code"])),
@@ -229,8 +182,7 @@ def _local_tools(day):
 
 
 LABELS = {**claude_chat.LABELS, "get_signal_board": "Signal board 2.0", "get_market_backdrop": "Market backdrop",
-          "get_live_page": "Live page", "get_track_record": "Track record",
-          "get_open_move_profile": "Move from open"}
+          "get_live_page": "Live page", "get_track_record": "Track record"}
 
 
 # ==========================================================================
@@ -250,8 +202,6 @@ Your tools read this product's own data, live:
 - get_signal_board: the richest read of one stock - every signal of the Claude Orders 2.0 board with its direction.
 - get_live_quote, get_intraday_candles, get_candle_pattern_signals, get_ml_forecast, get_daily_history,
   get_stock_profile: today's price action, tested patterns, model forecasts, the daily picture and levels.
-- get_open_move_profile: how far the stock usually goes above / below its DAY OPEN, and the stop and target that
-  follow for a BUY and a SELL from today's open, high, low and live price (also summarised on the signal board).
 - get_market_backdrop, get_market_context, get_live_page: the market, every index, global markets, the Live lists.
 - get_claude_orders, get_track_record, list_stocks, screen_stocks: the app's own lists, past results, the universe.
 - web_search: fresh news on a stock or the market.
@@ -264,15 +214,6 @@ What this app's one-year replay of its own picks found (use it, both sides):
 - Chasing lost: a stock already 4%+ from its previous close in the trade's direction, or 1%+ against it.
 - Stops under 1% were mostly hit by noise; a stop of 1.0-1.2% with a target about twice the stop did best.
 - A stock's or a sector's past record did not predict its next result.
-
-What a year of daily candles says about the move from the DAY OPEN (Nifty 50 + Nifty Next 50):
-- The median stock goes about 0.84% above its open and 0.97% below it on a typical day (range about 2.1%).
-- The high reaches +1% from the open on about 43% of days but +2% on only about 17%; the low reaches -1% on about
-  49%. Big, slow stocks (HDFCBANK, ICICIBANK, ITC, RELIANCE, LT) reach +2% far less often - HDFCBANK on 11% of days.
-- So a fixed 2% target is mostly out of reach: set the target inside the stock's own reach from today's open, and
-  the stop outside its own noise. get_open_move_profile gives both for every stock, plus how much of the usual
-  move today has already used. A target beyond the stock's one_day_in_4 move from the open, or a plan whose
-  verdict is NO ROOM, needs a specific reason the day is unusual (news, a gap, a sector run) - or it is a chase.
 
 Rules for every agent:
 - Every number and fact you state must come from a tool result or search result of this debate. Never invent a
@@ -301,15 +242,11 @@ Your method for every long:
 2. The stock: get_signal_board (Stock Behaviour, reliable patterns, candle forecast with its tested accuracy, ML,
    news, VWAP and previous-day levels, open interest) and today's candles - is the uptrend intact, is the volume
    behind it, where are the real levels?
-3. The room: get_open_move_profile - how far it has already come from the open against its usual up move, its
-   BUY plan's verdict, the share of past days that reached the target. A stock that has used its usual up
-   move is a chase.
-4. The levels: start from the BUY plan; move the stop just beyond a real level (VWAP, opening-range low,
-   day low, previous-day high it broke) when one is near, and the target to just before a real level in the way.
-5. The pre-mortem, then keep only what survives.
+3. The levels: the stop just beyond a real level (VWAP, opening-range low, day low, previous-day high it
+   broke), usually 1.0-1.2% from the price; the target about twice the stop distance.
+4. The pre-mortem, then keep only what survives.
 In attacks, hit the Bear's shorts where they are weakest: a sector or market turning up, a short into
-support or far below VWAP, a short that has already used its usual down move from the open, a stop inside the
-stock's noise."""
+support or far below VWAP, a short that has already fallen a long way today, a stop inside the stock's noise."""
 
 BEAR = COMMON + """
 
@@ -325,15 +262,11 @@ Your method for every short:
 2. The stock: get_signal_board (Stock Behaviour, reliable patterns, candle forecast with its tested accuracy, ML,
    news, VWAP and previous-day levels, open interest) and today's candles - is the downtrend intact, is the volume
    behind it, where are the real levels?
-3. The room: get_open_move_profile - how far it has already fallen from the open against its usual down move, its
-   SELL plan's verdict, the share of past days that reached the target. A stock that has used its usual down
-   move is a chase - short squeezes start there.
-4. The levels: start from the SELL plan; move the stop just beyond a real level (VWAP, opening-range high,
-   day high, previous-day low it broke) when one is near, and the target to just before a real level in the way.
-5. The pre-mortem, then keep only what survives.
+3. The levels: the stop just beyond a real level (VWAP, opening-range high, day high, previous-day low it
+   broke), usually 1.0-1.2% from the price; the target about twice the stop distance.
+4. The pre-mortem, then keep only what survives.
 In attacks, hit the Bull's longs where they are weakest: a sector or market turning down, a long into
-resistance or far above VWAP, a long that has already used its usual up move from the open, a stop inside the
-stock's noise."""
+resistance or far above VWAP, a long that has already risen a long way today, a stop inside the stock's noise."""
 
 JUDGE = COMMON + """
 
@@ -343,7 +276,7 @@ attack. Decide every debated stock: BUY, SELL or NO_TRADE.
   fact the two sides dispute or that a ruling rests on. Prefer the signal board and the candles to rhetoric. A
   side caught with a wrong or invented number loses that stock, and its other cases get your extra scrutiny.
 - For every stock, score it yourself before you weigh who argued better: the evidence on each side (with the tested
-  reliability of each signal), the market and sector, and the room left from the open. Then read the debate for
+  reliability of each signal), the market and sector, and the room left to the target. Then read the debate for
   what each attack changed. Rule on the evidence, not on eloquence.
 - The stronger argument is the one with verifiable evidence that survived the other side's attack, that fits the
   market backdrop, and that still has room to its target from the current price. Confidence, length and repetition
@@ -351,22 +284,9 @@ attack. Decide every debated stock: BUY, SELL or NO_TRADE.
 - NO_TRADE is the right ruling when neither side clearly wins, when the evidence is thin, when the move has already
   happened, or when the stock is hard to trade. Do not order a stock just to have a list.
 - When both sides brought a case on the same stock, rule once: the better side wins it or nobody does.
-- Room and levels - call get_open_move_profile for every stock you are about to order, at the live price:
-  - Plan verdict NO ROOM: NO_TRADE, unless you state the specific reason today is unusual for this stock.
-  - THIN: NO_TRADE or Low conviction.
-  - OK: order only if the other rules also hold.
-  - The target: inside the stock's own reach from today's open - normally the plan's target, pulled in to just
-    before a real level in the way (VWAP, opening range, day high / low, previous-day levels). Never beyond the
-    stock's one_day_in_10 move from the open.
-  - The stop: outside its noise - the plan's stop (beyond its typical adverse move from the open and today's
-    extreme, 0.8-1.5% from the price), moved just beyond a real level when one is near.
-  - Reward to risk after the 0.08% costs: at least about 1.2. If the levels the sides proposed break these rules,
-    set your own and say so.
-  - A BUY needs stop < current price < target, a SELL target < current price < stop. Keep the stop 0.05-5% and the
-    target 0.05-10% from the price.
-  - One of the reasons for each order must be the move-from-open read with its numbers (signal "Move from open",
-    e.g. "up 0.4% from an open of a usual 0.8%; target 1,262 = its 1-day-in-4 reach, reached on 38% of such days;
-    stop 1.0%").
+- Levels for an order: the stop at a real level (VWAP, opening range, day high / low, previous-day levels), usually
+  1.0-1.2% from the current price; the target about twice the stop distance. A BUY needs stop < current price <
+  target, a SELL target < current price < stop. Keep the stop 0.05-5% and the target 0.05-10% from the price.
 - Conviction: Higher only when the winning case was barely dented and the backdrop agrees; Low when you order with
   real doubts; otherwise Medium.
 - For each order give 2-5 short, specific reasons (signal + detail with numbers) - they are shown to the user beside

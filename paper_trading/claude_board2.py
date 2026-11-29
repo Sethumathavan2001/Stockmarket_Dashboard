@@ -518,15 +518,25 @@ def rescore(s, ctx, conds, usual_range=None, oi=None):
 
 
 # ---------------------------------------------------------------- 3. candidates + the run
+def oi_reasons(oi):
+    """{code: [reason]} for the Live page's open interest spurts big enough to be a build-up (OI_MIN_PCT+)."""
+    return {f"{symbol}.NS": [f"Live: open interest {row['avgInOI']:+.0f}%"]
+            for symbol, row in oi.items() if (row.get("avgInOI") or 0) >= OI_MIN_PCT}
+
+
 def more_candidates(cands, why, common, home, oi):
     """The behaviour lists and open interest spurts, on top of the first version's candidates."""
     extra = {}
     for c in common + list(home.values()):
         for code, sign in c.candidates():
             extra.setdefault(code, []).append(f"Behaviour: {c.label}, {_word(sign)}")
-    for symbol, row in oi.items():
-        if (row.get("avgInOI") or 0) >= OI_MIN_PCT:
-            extra.setdefault(f"{symbol}.NS", []).append(f"Live: open interest {row['avgInOI']:+.0f}%")
+    for code, reasons in oi_reasons(oi).items():
+        extra.setdefault(code, []).extend(reasons)
+    return add_candidates(cands, why, extra)
+
+
+def add_candidates(cands, why, extra):
+    """Add {code: [reasons]} to the candidate list - stocks with 5x intraday margin only, new ones at the end."""
     known = set(board.five_x_stocks().filter(code__in=extra).values_list("code", flat=True))
     for code, reasons in extra.items():
         if code in known:

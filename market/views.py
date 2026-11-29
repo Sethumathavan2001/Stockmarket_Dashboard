@@ -427,6 +427,14 @@ def _daily_worker(task_id):
             print(f"Processing {company.code}")
             df.columns = df.columns.get_level_values(0)
             df = df.reset_index()
+            # Yahoo sometimes sends a day with no prices (suspended / untraded stock): NaN can't go into a decimal
+            # column, so leave those days out
+            df = df.dropna(subset=["Open", "High", "Low", "Close"])
+            if df.empty:
+                no_data += _record_no_data(task_id, company.code)
+                _progress(task_id, done=index, rows=inserted_rows, current=company.code, no_data=no_data)
+                continue
+            df["Volume"] = df["Volume"].fillna(0)
             df["Date"] = pd.to_datetime(df["Date"]).dt.date
 
             # Calculations
@@ -494,12 +502,6 @@ def _daily_worker(task_id):
                 )
 
                 daily_objects.append(obj)
-            for obj in daily_objects:
-                for field in obj._meta.fields:
-                    value = getattr(obj, field.name)
-
-                    # if pd.isna(value):
-                    #     print(f"NULL/NaN found: {field.name} = {value}")
             DailyData.objects.bulk_create(
                 daily_objects,
                 ignore_conflicts=True,
@@ -649,6 +651,11 @@ def _five_minute_worker(task_id):
             df = df[
                 df["Timestamp"] <= latest_market_dt
             ].copy()
+
+            # a candle with no prices (untraded / suspended) can't go into a decimal column - leave it out
+            df = df.dropna(subset=["Open", "High", "Low", "Close"])
+            if "Volume" in df.columns:
+                df["Volume"] = df["Volume"].fillna(0)
 
             if df.empty:
                 print(

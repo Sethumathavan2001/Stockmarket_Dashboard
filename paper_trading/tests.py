@@ -2508,6 +2508,18 @@ class MostActiveCandidateTests(TestCase):
         rows = [{"symbol": s, "value_cr": 900.0} for s in ("HDFCBANK", "PENNY", "UNCHECKED", "NOMARGIN")]
         self.assertEqual(self.candidates({"most_active_value": rows})[0], ["HDFCBANK.NS"])
 
+    def test_open_interest_spurts_join_the_list(self):
+        """The debate adds the Live page's open interest spurts: a build-up of 10%+, 5x stocks only, after the others."""
+        from . import claude_board2 as b
+        Company.objects.filter(code="PENNY.NS").update(leverage=2.0)
+        oi = {"HDFCBANK": {"symbol": "HDFCBANK", "avgInOI": 14.2}, "GOLDBEES": {"symbol": "GOLDBEES", "avgInOI": 25.0},
+              "PENNY": {"symbol": "PENNY", "avgInOI": 30.0}, "SMALL": {"symbol": "SMALL", "avgInOI": 4.0},
+              "FINNIFTY": {"symbol": "FINNIFTY", "avgInOI": 30.0}}
+        self.assertNotIn("SMALL.NS", b.oi_reasons(oi))
+        order, why = b.add_candidates(["OTHER.NS"], {"OTHER.NS": ["Live: top gainer +3.00%"]}, b.oi_reasons(oi))
+        self.assertEqual(order, ["OTHER.NS", "HDFCBANK.NS"])          # ETF, under-5x and index rows left out
+        self.assertEqual(why["HDFCBANK.NS"], ["Live: open interest +14%"])
+
     def test_refresh_says_so_when_the_leverage_table_is_empty(self):
         from . import claude_board
         Company.objects.update(leverage=None)
@@ -3763,22 +3775,3 @@ class OpenMoveTests(TestCase):
         r = self.om.plan(self.c, "BUY", 100, 101.2, 99.9, 101.1)
         self.assertEqual(r["verdict"], "NO ROOM")
         self.assertIsNone(r["target"])
-
-    def test_debate_tool_and_signal_board_extra(self):
-        from . import claude_debate
-        today = pd.DataFrame([{"timestamp": pd.Timestamp("2026-11-20 09:15", tz="Asia/Kolkata"), "open": 100.0,
-                               "high": 100.2, "low": 99.9, "close": 100.1, "volume": 10}])
-        with mock.patch.object(claude_debate.svc, "fetch_live_today", return_value=today):
-            r = claude_debate.open_move("MOVE.NS")
-            brief = claude_debate.open_move_brief(self.c)
-        self.assertEqual(r["buy"]["target"], 101.0)
-        self.assertEqual(r["sell"]["side"], "SELL")
-        self.assertEqual(brief["buy_plan"]["verdict"], "THIN")
-        day = types.SimpleNamespace(signal_board=None, backdrop=None, live_page=None)
-        self.assertIn("get_open_move_profile", claude_debate._local_tools(day))
-        self.assertIn("get_open_move_profile", claude_debate.JUDGE)
-
-    def test_brief_never_breaks_the_board(self):
-        from . import claude_debate
-        with mock.patch.object(claude_debate.svc, "fetch_live_today", side_effect=RuntimeError("yahoo down")):
-            self.assertIn("error", claude_debate.open_move_brief(self.c))
