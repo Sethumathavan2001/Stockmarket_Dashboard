@@ -22,6 +22,7 @@ class PaperTradingConfig(AppConfig):
         if "runserver" in argv and (os.environ.get("RUN_MAIN") == "true" or "--noreload" in argv):
             from market import gift_nifty
 
-            from . import monitor
+            from . import auto_refresh, monitor
             monitor.start()
             gift_nifty.start()
+            auto_refresh.start()           # Claude Orders 1 and 2.0 every half hour, 09:30-14:00 (auto_refresh.py)

@@ -3775,3 +3775,43 @@ class OpenMoveTests(TestCase):
         r = self.om.plan(self.c, "BUY", 100, 101.2, 99.9, 101.1)
         self.assertEqual(r["verdict"], "NO ROOM")
         self.assertIsNone(r["target"])
+
+
+class AutoRefreshTests(TestCase):
+    """paper_trading.auto_refresh: Claude Orders 1 and 2.0 every half hour, 09:30-14:00."""
+
+    def setUp(self):
+        from . import auto_refresh
+        self.ar = auto_refresh
+        self.ist = svc.IST
+
+    def at(self, h, m, day=1):
+        return datetime(2026, 12, day, h, m, tzinfo=self.ist)        # 1 Dec 2026 is a Tuesday
+
+    def test_slots_every_half_hour_from_0930_to_1400(self):
+        self.assertEqual([t.strftime("%H:%M") for t in self.ar.SLOTS],
+                         ["09:30", "10:00", "10:30", "11:00", "11:30", "12:00", "12:30", "13:00", "13:30", "14:00"])
+
+    def test_due_slot(self):
+        self.assertIsNone(self.ar.due_slot(self.at(9, 29), set()))
+        self.assertEqual(self.ar.due_slot(self.at(9, 30), set()), self.at(9, 30))
+        self.assertEqual(self.ar.due_slot(self.at(10, 12), set()), self.at(10, 0))      # caught up within 20 min
+        self.assertIsNone(self.ar.due_slot(self.at(10, 25), set()))                      # too late for 10:00
+        self.assertIsNone(self.ar.due_slot(self.at(10, 5), {self.at(10, 0)}))           # already run
+        self.assertEqual(self.ar.due_slot(self.at(14, 10), set()), self.at(14, 0))
+        self.assertIsNone(self.ar.due_slot(self.at(14, 30), set()))                      # nothing after 14:00
+        self.assertIsNone(self.ar.due_slot(self.at(10, 0, day=5), set()))               # Saturday
+
+    def test_run_slot_refreshes_both_boards_and_skips_one_already_made(self):
+        from .models import ClaudeOrderList
+        at = self.at(10, 0)
+        ClaudeOrderList.objects.create(generated=at + timedelta(minutes=1), session=at.date(), count=0,
+                                       payload={"source": "Signal board", "orders": []})
+        b1, b2 = mock.Mock(), mock.Mock()
+        for b in (b1, b2):
+            b.progress.return_value = {"running": False, "step": "Done", "orders": 3}
+            b.start_refresh.return_value = True
+        with mock.patch.object(self.ar, "_boards", return_value=(("Signal board", b1, "f1"), ("Signal board 2.0", b2, "f2"))):
+            self.ar.run_slot(at)
+        b1.start_refresh.assert_not_called()                       # a 10:01 list already exists
+        b2.start_refresh.assert_called_once_with("f2")

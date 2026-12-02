@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{% if chat %}Claude Chat Orders{% else %}Claude Orders{% if v2 %} 2.0{% endif %}{% endif %}</title>
+<title>{% if chat %}Claude Chat Orders{% elif agents %}Claude Agent Orders{% else %}Claude Orders{% if v2 %} 2.0{% endif %}{% endif %}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
@@ -181,7 +181,7 @@
 
 <div class="wrap">
   <div class="page-head">
-    <div class="title">{% if chat %}Claude Chat Orders <span class="tag">Ask Claude for a stock list in the chat · it builds the orders, you place them in Paper Trading 2 or the real Angel One accounts</span>{% else %}Claude Orders{% if v2 %} 2.0{% endif %} <span class="tag">Intraday picks from {% if v2 %}every page: Live, Stock Behaviour, Stock Prediction, Candle Predictor, News, all indices and global markets{% else %}the signal board{% endif %} · place them in Paper Trading 2 or the real Angel One accounts</span>{% endif %}</div>
+    <div class="title">{% if chat %}Claude Chat Orders <span class="tag">Ask Claude for a stock list in the chat · it builds the orders, you place them in Paper Trading 2 or the real Angel One accounts</span>{% elif agents %}Claude Agent Orders <span class="tag">Twenty agents: gatekeepers, regime, seven analysts, a Bull / Bear / Devil's Advocate debate, a Judge, risk and exposure checks · you place the orders in Paper Trading 2 or the real Angel One accounts</span>{% else %}Claude Orders{% if v2 %} 2.0{% endif %} <span class="tag">Intraday picks from {% if v2 %}every page: Live, Stock Behaviour, Stock Prediction, Candle Predictor, News, all indices and global markets{% else %}the signal board{% endif %} · place them in Paper Trading 2 or the real Angel One accounts</span>{% endif %}</div>
     <span class="live-pill" id="livePill">—</span>
   </div>
 
@@ -191,7 +191,7 @@
       <div class="field"><label for="lev" title="Angel One intraday margin: the wallet can take positions worth up to this many times its cash">Angel intraday leverage ×</label>
         <input type="number" id="lev" min="1" max="5" step="0.5" value="5" style="width:90px"></div>
       <div class="wallets" id="wallets"></div>
-      {% if not chat %}<button class="btn refresh" id="refreshBtn" type="button" title="Re-run {% if v2 %}the 2.0 signal board{% else %}the signal board{% endif %} on current data (takes a minute or two)">↻ Refresh orders</button>{% endif %}
+      {% if not chat and not agents %}<button class="btn refresh" id="refreshBtn" type="button" title="Re-run {% if v2 %}the 2.0 signal board{% else %}the signal board{% endif %} on current data (takes a minute or two)">↻ Refresh orders</button>{% endif %}
       <button class="btn ghost" id="ratioBtn" type="button" aria-pressed="false" title="Reverse every order: SELL becomes BUY, BUY becomes SELL, and stop loss and target swap. Press again to undo.">Ratio</button>
       <button class="btn ghost" id="connectBtn" type="button" title="Check each account's connection and public IP, then log in to Angel One again">Connect IP</button>
       <button class="btn ghost" id="totpBtn" type="button" title="Show Vivek's and Sethu's current Angel One 6-digit TOTP codes (click a code to copy it)">6-digit code</button>
@@ -217,6 +217,7 @@
     </form>
   </div>
 {% endif %}
+{% if agents %}{% include "paper_trading/_agents_panel.html" %}{% endif %}
   <div class="progress" id="progress" hidden><div id="progressText"></div><div class="track"><div class="fill" id="progressFill" style="width:0"></div></div></div>
   <div class="notice" id="notice" hidden></div>
   <div class="notice warn" id="ratioNote" hidden>Ratio is on: every order below is reversed from the recommendation, with stop loss and target swapped. The reasons on the right still describe the original recommendation.</div>
@@ -254,7 +255,10 @@
       Stop loss and target are <b>percentages from your actual fill price</b> (the ₹ under each box is where they land at
       today's live price), so the reward-to-risk holds even if the price has moved.
       {% if chat %}Claude builds this list from your chat - by default only stocks with 5× intraday margin at Angel One; it checks
-      each stock's live price before publishing.{% else %}<b>Refresh</b> recommends only stocks with 5× intraday margin at Angel One.{% endif %}
+      each stock's live price before publishing.{% elif agents %}The agents build this list: only stocks the Timing Agent and Sanity
+      Checker let through, the Judge ordered with enough confidence, and the planner, Risk Manager and Exposure agent approved. The
+      <b>Paper Trading 2 quantity is the Risk Manager's size</b> (risk per trade from the stop distance); the real accounts keep the
+      wallet split.{% else %}<b>Refresh</b> recommends only stocks with 5× intraday margin at Angel One.{% endif %}
       <b>Ratio</b> reverses every order and swaps stop loss and target; a stock can be placed in only one direction per list.
       <b>Paper:</b> an Intraday market order in Paper Trading 2 with those levels, squared off at 15:20.
       <b>Angel One (real money):</b> an INTRADAY market order; once filled, a stop-loss order is placed at Angel One (it works even if
@@ -286,6 +290,7 @@
 const URLS = {
   {% if chat %}state: "{% url 'paper_trading:claude_orders_chat_state' %}", place: "{% url 'paper_trading:claude_orders_chat_place' %}",
   send: "{% url 'paper_trading:claude_orders_chat_send' %}", clear: "{% url 'paper_trading:claude_orders_chat_clear' %}",
+  {% elif agents %}state: "{% url 'paper_trading:claude_orders_agents_state' %}", place: "{% url 'paper_trading:claude_orders_agents_place' %}",
   {% elif v2 %}state: "{% url 'paper_trading:claude_orders2_state' %}", place: "{% url 'paper_trading:claude_orders2_place' %}",
   refresh: "{% url 'paper_trading:claude_orders2_refresh' %}",{% else %}state: "{% url 'paper_trading:claude_orders_state' %}", place: "{% url 'paper_trading:claude_orders_place' %}",
   refresh: "{% url 'paper_trading:claude_orders_refresh' %}",{% endif %} wallets: "{% url 'paper_trading:claude_orders_wallets' %}",
@@ -303,7 +308,8 @@ const orders = () => RATIO ? ST.orders.map(reversed) : ST.orders;
 const record = (o) => !o.record ? null : o.ratio ? { ...o.record, profit: o.record.loss, loss: o.record.profit } : o.record;
 const IS_V2 = {{ v2|yesno:"true,false" }};
 const IS_CHAT = {{ chat|yesno:"true,false" }};
-const AGAIN = IS_CHAT ? 'ask Claude in the chat for a new list' : 'press Refresh orders for a fresh list';
+const IS_AGENTS = {{ agents|yesno:"true,false" }};
+const AGAIN = IS_CHAT ? 'ask Claude in the chat for a new list' : IS_AGENTS ? 'run the agents again' : 'press Refresh orders for a fresh list';
 // 2.0: the stock bought and shorted at the moments it was picked; ranks on the side the order is placed
 const sideRec = (o) => (o.both_ways && o.both_ways[o.side] && o.both_ways[o.side].n) ? o.both_ways[o.side] : null;
 const expOf = (o) => (o.history || {}).expect || 0;
@@ -362,16 +368,30 @@ function renderMeta() {
   const g = ST.generated ? new Date(ST.generated) : null;
   $('meta').innerHTML = g
     ? `<b>${ST.orders.length} orders</b> from the ${esc(ST.source || 'signal board')}${ST.checked ? ` (${ST.checked} stocks checked${ST.seconds != null ? ` in ${ST.seconds} s` : ''})` : ''}, made ${g.toLocaleString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' })} IST.<br>${esc(ST.method || '')}`
-    : (IS_CHAT ? 'No orders yet. Ask Claude in the chat above to build a list.' : 'No recommendations yet. Press Refresh orders to build them from current data.');
+    : (IS_CHAT ? 'No orders yet. Ask Claude in the chat above to build a list.'
+      : IS_AGENTS ? 'No orders yet. Run the agents above (or /agent-orders in Claude Code) to build a list.'
+      : 'No recommendations yet. Press Refresh orders to build them from current data.');
   $('livePill').textContent = ST.live_trading ? 'Real Angel One orders: ON' : 'Real Angel One orders: OFF';
   $('livePill').className = 'live-pill' + (ST.live_trading ? ' on' : '');
   $('livePill').title = ST.live_trading ? `Real orders are enabled (${ST.max_order_value == null ? 'no order value limit' : 'max ₹' + nf.format(ST.max_order_value) + ' per order'})` : 'Set ANGEL_LIVE_TRADING=1 in .env and restart the server to allow real orders';
   if (ST.generated && !ST.is_today) notice(`These recommendations are from ${ST.session}. Only today's recommendations can be placed - ${AGAIN}.`, 'warn');
-  else if (ST.generated && !ST.orders.length) notice(IS_CHAT ? 'The list is empty.' : 'No stock has enough agreeing signals right now - nothing to buy or sell. Try Refresh orders again later.');
+  else if (ST.generated && !ST.orders.length) notice(IS_CHAT || IS_AGENTS ? 'The list is empty.' : 'No stock has enough agreeing signals right now - nothing to buy or sell. Try Refresh orders again later.');
   else notice('');
   renderWallets();
   renderRefresh();
   renderChat();
+  renderAgents();
+}
+/* Claude Agent Orders: the agents' panel (_agents_panel.html) draws itself; poll while the agents run */
+let agentsTimer = null, agentsWas = false;
+function renderAgents() {
+  if (!IS_AGENTS) return;
+  const A = ST.agents || {}, J = A.job || {};
+  if (window.AgentsPanel) window.AgentsPanel.render(A, { esc, inr, nf, hm, sp, toast, csrf, refresh: () => refreshState() });
+  if (agentsWas && !J.running) refreshQuotes();           // a run just finished: there may be new orders
+  agentsWas = !!J.running;
+  clearTimeout(agentsTimer);
+  if (J.running) agentsTimer = setTimeout(refreshState, 2500);
 }
 function renderWallets() {
   const card = (key, title, sub) => {
@@ -608,7 +628,9 @@ function split(o, acc) {
 }
 function defaults(o, acc) {
   const px = LTP[o.code] || o.price_at, sp = split(o, acc);
-  return { qty: sp ? Math.floor(sp.alloc / px) : 0, sl: o.stop_pct, tp: o.target_pct, split: sp };
+  // Claude Agent Orders: Paper Trading 2 takes the Risk Manager's size (not when Ratio reverses the order)
+  const riskQty = acc === 'paper' && o.risk_qty && !o.ratio ? o.risk_qty : null;
+  return { qty: riskQty || (sp ? Math.floor(sp.alloc / px) : 0), sl: o.stop_pct, tp: o.target_pct, split: sp };
 }
 function vals(o, acc) { return { ...defaults(o, acc), ...(EDIT[o.id + '|' + acc] || {}) }; }
 function priceState(o, stop, target) {

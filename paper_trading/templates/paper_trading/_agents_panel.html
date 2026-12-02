@@ -1,0 +1,310 @@
+<style>
+  /* ---------- Claude Agent Orders: the agents' panel ---------- */
+  .agents{ margin-top:16px; border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); background:#fff; }
+  .ag-head{ display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:12px 16px; border-bottom:1px solid var(--border); }
+  .ag-head .t{ font-size:14px; font-weight:700; display:flex; align-items:center; gap:8px; }
+  .ag-head .t i{ width:22px; height:22px; border-radius:6px; background:var(--claude); color:#fff; font-style:normal; font-size:12px; font-weight:800; display:inline-flex; align-items:center; justify-content:center; }
+  .ag-head .co{ font-size:12px; color:var(--text-muted); flex:1 1 260px; }
+  .ag-ctrl{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .ag-ctrl input{ border:1px solid var(--border); border-radius:8px; padding:6px 8px; font:inherit; font-size:13px; }
+  .ag-ctrl #agCount{ width:64px; } .ag-ctrl #agCodes{ width:210px; }
+  .ag-ctrl .btn.claude{ background:var(--claude); }
+  .ag-sec{ padding:12px 16px; border-bottom:1px solid var(--border); }
+  .ag-sec:last-child{ border-bottom:0; }
+  .ag-sec h4{ margin:0 0 8px; font-size:13px; }
+  .ag-muted{ color:var(--text-muted); font-size:12px; }
+  .ag-job{ font-size:12.5px; }
+  .ag-job .err{ color:#b42318; font-weight:600; }
+  .ag-steps{ margin:6px 0 0; padding:0; list-style:none; max-height:150px; overflow-y:auto; font-size:12px; color:var(--text-muted); }
+  .ag-flow{ display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:8px; }
+  .ag-cat{ border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--panel); }
+  .ag-cat b{ display:block; font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--text-muted); margin-bottom:4px; }
+  .ag-cat span{ display:block; font-size:12.5px; line-height:1.5; }
+  .ag-tag{ display:inline-block; font-size:10.5px; font-weight:700; border-radius:5px; padding:0 5px; margin-left:4px; vertical-align:1px; }
+  .ag-tag.veto{ background:#fdecea; color:#b42318; } .ag-tag.claude{ background:#f3ecff; color:#6a3fc1; } .ag-tag.code{ background:#eef4ff; color:#2457c5; }
+  .ag-stock{ border:1px solid var(--border); border-radius:10px; margin-bottom:10px; }
+  .ag-stock > summary{ cursor:pointer; list-style:none; padding:10px 12px; display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .ag-stock > summary::-webkit-details-marker{ display:none; }
+  .ag-stock[open] > summary{ border-bottom:1px solid var(--border); }
+  .ag-stock .code{ font-weight:700; font-size:14px; }
+  .ag-body{ padding:10px 12px; display:grid; gap:10px; }
+  .dec{ font-weight:800; border-radius:6px; padding:2px 8px; font-size:12px; }
+  .dec.BUY{ background:#e7f6ec; color:#0a7d33; } .dec.SELL{ background:#fdecea; color:#b42318; } .dec.NO_TRADE{ background:#f1f1f3; color:#555; }
+  .dir{ font-weight:700; } .dir.BULLISH{ color:#0a7d33; } .dir.BEARISH{ color:#b42318; } .dir.NEUTRAL{ color:#777; }
+  .ag-an{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:8px; }
+  .ag-an details{ border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:12.5px; background:var(--panel); }
+  .ag-an summary{ cursor:pointer; }
+  .ag-an ul, .ag-body ul{ margin:4px 0 0 16px; padding:0; }
+  .ag-an li, .ag-body li{ margin:2px 0; }
+  .ag-row{ display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:8px; font-size:12.5px; }
+  .ag-box{ border:1px solid var(--border); border-radius:8px; padding:8px 10px; }
+  .ag-box h5{ margin:0 0 4px; font-size:12.5px; }
+  .ok{ color:#0a7d33; font-weight:700; } .bad{ color:#b42318; font-weight:700; }
+  .ag-grid{ display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:12px; }
+  .ag-grid table{ width:100%; border-collapse:collapse; font-size:12px; }
+  .ag-grid th, .ag-grid td{ border-bottom:1px solid var(--border); padding:4px 6px; text-align:left; }
+  .ag-grid td.num, .ag-grid th.num{ text-align:right; }
+  .ag-form{ display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .ag-form input, .ag-form select{ border:1px solid var(--border); border-radius:6px; padding:5px 6px; font:inherit; font-size:12.5px; }
+  .ag-form .title{ flex:1 1 160px; }
+  .linkbtn{ background:none; border:0; color:#2457c5; cursor:pointer; padding:0; font:inherit; font-size:12px; }
+</style>
+<div class="agents" id="agentsBox">
+  <div class="ag-head">
+    <span class="t"><i>A</i>The agents</span>
+    <span class="co" id="agInfo"></span>
+    <div class="ag-ctrl">
+      <label class="ag-muted" for="agCount">Stocks</label><input type="number" id="agCount" min="1" max="12" value="8">
+      <input type="text" id="agCodes" placeholder="Optional: codes, e.g. HDFCLIFE, TCS" aria-label="Stocks to analyse (optional)">
+      <button class="btn" id="agAnalyse" type="button" title="Run the 16 code agents now: gatekeepers, regime and the seven analysts (about a minute). No orders - the Claude agents decide.">Run analysts</button>
+      <button class="btn claude" id="agAll" type="button" title="Run all 20 agents: the code agents, then the Bull, Bear, Devil's Advocate and Judge through the Anthropic API, then the planner, risk manager and exposure check - and publish the orders below.">Run all 20 agents</button>
+      <button class="btn ghost" id="agReview" type="button" title="Score today's journal on the candles and suggest new analyst weights (runs by itself after 15:35)">Review day</button>
+    </div>
+  </div>
+  <div class="ag-sec ag-job" id="agJob"></div>
+  <div class="ag-sec"><div class="ag-flow" id="agFlow"></div></div>
+  <div class="ag-sec" id="agMarket"></div>
+  <div class="ag-sec" id="agIndex"></div>
+  <div class="ag-sec" id="agStocks"></div>
+  <div class="ag-sec"><div class="ag-grid">
+    <div><h4>Event calendar <span class="ag-muted">- the Timing Agent blocks new trades within 15 minutes of a HIGH event; the macro and news agents read it</span></h4>
+      <div id="agEvents"></div>
+      <form class="ag-form" id="agEventForm">
+        <input type="date" id="evDate" required aria-label="Date">
+        <input type="time" id="evTime" aria-label="Time (empty = all day)" title="Empty = all day">
+        <input type="text" class="title" id="evTitle" maxlength="120" placeholder="RBI policy, US CPI, results..." required aria-label="Event">
+        <select id="evImpact" aria-label="Impact"><option>HIGH</option><option>MEDIUM</option><option>LOW</option></select>
+        <input type="text" id="evSymbols" placeholder="Stocks (empty = market)" aria-label="Stocks it concerns">
+        <button class="btn" type="submit">Add</button>
+      </form></div>
+    <div><h4>Analyst weights by regime <span class="ag-muted">- suggestions need your approval</span></h4><div id="agWeights"></div></div>
+    <div><h4>Performance review</h4><div id="agReviewBox"></div></div>
+  </div></div>
+</div>
+<script>
+window.AgentsPanel = (() => {
+'use strict';
+const URLS = { run: "{% url 'paper_trading:claude_orders_agents_run' %}", events: "{% url 'paper_trading:claude_orders_agents_events' %}",
+  weights: "{% url 'paper_trading:claude_orders_agents_weights' %}", review: "{% url 'paper_trading:claude_orders_agents_review' %}" };
+const $ = (id) => document.getElementById(id);
+let H = null, A = {}, sig = {}, EV = [];
+const CATS = ['Gatekeepers', 'Regime', 'Analysts', 'History & Range', 'App Components', 'Debate', 'Decision', 'Risk & Execution', 'Learning'];
+const NAME = (id) => ((A.registry || []).find((a) => a.id === id) || {}).name || id;
+const short = (id) => NAME(id).replace(/ Agent$/, '').replace('Price Action / Pattern', 'Price action').replace('Volume & Order Flow', 'Volume').replace('FII/DII & Macro', 'Macro');
+const list = (xs) => (xs || []).length ? '<ul>' + xs.map((x) => `<li>${H.esc(x)}</li>`).join('') + '</ul>' : '';
+const fmtT = (iso) => iso ? H.hm(iso) : '—';
+const num = (v, d = 2) => v == null ? '—' : Number(v).toFixed(d);
+
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': H.csrf() }, body: JSON.stringify(body || {}) });
+  let d = {}; try { d = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+
+function keepOpen(box, fn) {
+  const open = new Set([...box.querySelectorAll('details[open][data-k]')].map((d) => d.dataset.k));
+  fn();
+  box.querySelectorAll('details[data-k]').forEach((d) => { if (open.has(d.dataset.k)) d.open = true; });
+}
+
+function renderHead() {
+  const J = A.job || {}, run = A.run;
+  $('agInfo').textContent = (A.has_key ? `Claude agents: ${A.model} via the API.` : 'No ANTHROPIC_API_KEY in .env: run the analysts here, then type /agent-orders in Claude Code for the Claude agents.')
+    + (run ? ` Last run ${run.id.slice(9, 11)}:${run.id.slice(11, 13)} - ${run.status === 'decided' ? `decided by ${(run.claude || {}).by || '?'}, ${run.orders} order(s)` : 'analysed, waiting for the Claude agents'}.` : '');
+  $('agAnalyse').disabled = !!J.running;
+  $('agAll').disabled = !!J.running || !A.has_key;
+  $('agReview').disabled = !!J.running;
+  const steps = (J.steps || []).slice(-12).reverse();
+  $('agJob').innerHTML = (J.running ? `<b>Working${J.stage ? ': ' + H.esc(J.stage) : '...'}</b>` : (J.error ? `<span class="err">Last job failed: ${H.esc(J.error)}</span>` : '<span class="ag-muted">Idle.</span>'))
+    + (J.cost_usd ? ` <span class="ag-muted">API cost $${num(J.cost_usd, 3)}</span>` : '')
+    + (steps.length ? '<ul class="ag-steps">' + steps.map((s) => `<li>${H.esc(s.t)} ${s.who ? '<b>' + H.esc(s.who) + '</b> ' : ''}${H.esc(s.text)}</li>`).join('') + '</ul>' : '');
+}
+
+function renderFlow() {
+  const run = A.run, st = (run && run.stocks) || [];
+  const count = (fn) => st.filter(fn).length;
+  const status = {
+    timing: count((s) => s.gates.timing.allowed) + '/' + st.length + ' allowed', sanity: count((s) => s.gates.sanity.allowed) + '/' + st.length + ' passed',
+    regime: [...new Set(st.map((s) => (s.regime || {}).regime))].filter(Boolean).join(', '),
+    judge: run && run.status === 'decided' ? count((s) => s.judge && s.judge.decision !== 'NO_TRADE') + ' BUY/SELL' : '',
+    risk: run && run.status === 'decided' ? count((s) => s.final && s.final.vetoed_by === 'risk') + ' vetoed' : '',
+    exposure: run && run.status === 'decided' ? count((s) => s.final && s.final.vetoed_by === 'exposure') + ' vetoed' : '',
+    planner: run && run.status === 'decided' ? count((s) => s.final && s.final.vetoed_by === 'planner') + ' rejected' : '',
+  };
+  $('agFlow').innerHTML = CATS.map((c) => `<div class="ag-cat"><b>${H.esc(c)}</b>` + (A.registry || []).filter((a) => a.category === c).map((a) =>
+    `<span>${H.esc(a.name)}<span class="ag-tag ${a.engine}">${a.engine === 'claude' ? 'Claude' : 'code'}</span>${a.can_veto ? '<span class="ag-tag veto">veto</span>' : ''}${status[a.id] ? `<br><span class="ag-muted">${H.esc(status[a.id])}</span>` : ''}</span>`).join('') + '</div>').join('');
+}
+
+function renderMarket() {
+  const run = A.run;
+  if (!run) { $('agMarket').innerHTML = '<span class="ag-muted">No run yet. Press <b>Run analysts</b> - or type <b>/agent-orders</b> in Claude Code to run all twenty agents.</span>'; return; }
+  const m = run.market || {}, mac = run.macro || {}, gl = run.global || {}, t = m.timing || {};
+  const ev = (m.events || []).map((e) => `${e.time || 'all day'} ${e.title} (${e.impact})`).join('; ');
+  $('agMarket').innerHTML = `<h4>Run ${H.esc(run.id)} · ${H.esc(m.summary || '')}</h4>
+    <div class="ag-row">
+      <div class="ag-box"><h5>Timing Agent (market)</h5><span class="${t.allowed ? 'ok' : 'bad'}">${t.allowed ? 'Allowed' : 'Blocked'}</span> - ${H.esc(t.reason || '')}${t.next_allowed_time ? ` Next: ${H.esc(new Date(t.next_allowed_time).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }))}` : ''}</div>
+      <div class="ag-box"><h5>FII/DII &amp; Macro Agent <span class="dir ${mac.direction}">${H.esc(mac.direction || '')} ${mac.score ?? ''}</span></h5>${H.esc(mac.summary || '')}${list(mac.evidence)}${list(mac.warnings)}</div>
+      <div class="ag-box"><h5>Global Markets Agent <span class="dir ${gl.direction}">${H.esc(gl.direction || '')} ${gl.score ?? ''}</span></h5>${H.esc(gl.summary || '')}${list(gl.evidence)}</div>
+      <div class="ag-box"><h5>Today's calendar</h5>${ev ? H.esc(ev) : '<span class="ag-muted">No events today.</span>'}${(m.missing || []).length ? '<br><span class="ag-muted">Not read: ' + H.esc(m.missing.join('; ')) + '</span>' : ''}</div>
+    </div>` + ((run.skipped || []).length ? `<p class="ag-muted">Skipped: ${H.esc(run.skipped.map((s) => s.code + ' (' + s.reason + ')').join(', '))}</p>` : '')
+    + ((run.publish_errors || []).length ? `<p class="bad">Publishing failed: ${H.esc(run.publish_errors.join('; '))}</p>` : '');
+}
+
+function analystBox(s, id) {
+  const r = (s.analysts || {})[id] || {};
+  const extra = [r.market_alignment && 'Alignment: ' + r.market_alignment, r.event_risk && 'Event risk: ' + r.event_risk,
+    r.structure && 'Structure: ' + r.structure, r.buildup && 'Build-up: ' + r.buildup].filter(Boolean).join(' · ');
+  const w = ((s.weighted || {}).weights || {})[id];
+  return `<details data-k="${H.esc(s.code + ':' + id)}"><summary><b>${H.esc(short(id))}</b> <span class="dir ${r.direction}">${H.esc(r.direction || '?')} ${r.score ?? ''}</span>
+    <span class="ag-muted">conf ${r.confidence ?? 0}${w != null ? ' · w ' + w : ''}</span></summary>${H.esc(r.summary || '')}${extra ? `<br><i>${H.esc(extra)}</i>` : ''}
+    ${list(r.evidence)}${(r.warnings || []).length ? '<b>Warnings</b>' + list(r.warnings) : ''}${(r.missing || []).length ? '<span class="ag-muted">Missing: ' + H.esc(r.missing.join('; ')) + '</span>' : ''}</details>`;
+}
+
+function caseBox(title, c) {
+  if (!c) return '';
+  return `<div class="ag-box"><h5>${title} · conviction ${c.conviction}</h5>${H.esc(c.thesis)}
+    <ul>${(c.supporting_points || []).map((p) => `<li>${H.esc(p.point)} <span class="ag-muted">(${H.esc(short(p.source_agent))})</span></li>`).join('')}</ul>
+    <b>Biggest weakness:</b> ${H.esc(c.biggest_weakness)}</div>`;
+}
+
+function stockCard(s) {
+  const f = s.final, g = s.gates, reg = s.regime || {}, w = s.weighted || {}, j = s.judge, p = s.plan, rk = s.risk, ex = s.exposure, o = s.order;
+  const dec = f ? f.decision : 'PENDING';
+  const isIx = s.kind === 'index';
+  const head = `<span class="code">${H.esc(s.code.replace('.NS', '').replace('.IDX', ''))}</span>${isIx ? '<span class="ag-tag code">index</span>' : ''}<span class="ag-muted">${H.esc(s.name || '')}${isIx ? '' : ' · ' + H.esc(s.sector || '')}</span>
+    <span>${H.inr(s.price)} <span class="ag-muted">${H.sp(s.change_pct)}</span></span>
+    <span class="dec ${f ? dec : 'NO_TRADE'}">${f ? H.esc(dec) : 'awaiting the Claude agents'}</span>
+    ${f && f.vetoed_by ? `<span class="bad">vetoed by ${H.esc(short(f.vetoed_by))}</span>` : ''}
+    ${o ? `<span class="ok">ordered: stop ${H.inr(o.stop)} · target ${H.inr(o.target)} · ${o.risk_qty} shares</span>` : ''}
+    <span class="ag-muted">${H.esc(reg.regime || '')} · weighted <span class="dir ${w.direction}">${w.score ?? 0}</span></span>`;
+  const gates = `<div class="ag-row"><div class="ag-box"><h5>Timing Agent <span class="${g.timing.allowed ? 'ok' : 'bad'}">${g.timing.allowed ? 'allowed' : 'blocked'}</span></h5>${H.esc(g.timing.reason)}</div>
+    <div class="ag-box"><h5>Sanity Checker <span class="${g.sanity.allowed ? 'ok' : 'bad'}">${g.sanity.allowed ? 'passed' : 'blocked'}</span></h5>${list(g.sanity.issues) || 'No issues.'}${(g.sanity.notes || []).length ? '<span class="ag-muted">' + H.esc(g.sanity.notes.join(' ')) + '</span>' : ''}</div>
+    <div class="ag-box"><h5>Market Regime: ${H.esc(reg.regime || '')} (${reg.strength ?? ''})</h5>Fits: <b>${H.esc(reg.recommended_strategy || '')}</b>; avoid: ${H.esc((reg.avoid_strategies || []).join(', '))}${list(reg.reasons)}</div></div>`;
+  const an = `<div class="ag-an">${(A.analysts || []).map((id) => analystBox(s, id)).join('')}</div>`;
+  let debate = '';
+  if (s.bull || s.bear) {
+    const d = s.devil || {};
+    debate = `<div class="ag-row">${caseBox('Bullish Agent', s.bull)}${caseBox('Bearish Agent', s.bear)}
+      <div class="ag-box"><h5>Devil's Advocate · stronger: ${H.esc(d.stronger_side || '')} · survives: ${d.does_case_survive ? 'yes' : 'no'}</h5>${list(d.challenges)}</div></div>`;
+  }
+  const judge = j ? `<div class="ag-box"><h5>Judge: <span class="dec ${j.decision}">${H.esc(j.decision)}</span> at ${j.confidence}%</h5>${H.esc(j.summary)}
+    ${list(j.deciding_factors)}<span class="ag-muted">Agreeing: ${H.esc((j.agents_agreeing || []).map(short).join(', ') || '-')} · disagreeing: ${H.esc((j.agents_disagreeing || []).map(short).join(', ') || '-')}</span></div>` : '';
+  const exec = (p || rk || ex) ? `<div class="ag-row">
+    ${p ? `<div class="ag-box"><h5>Entry/Exit Planner <span class="${p.valid ? 'ok' : 'bad'}">${p.valid ? 'valid' : 'rejected'}</span></h5>Entry ${H.inr(p.entry)} (zone ${H.inr(p.entry_zone[0])}-${H.inr(p.entry_zone[1])}) · stop ${H.inr(p.stop_loss)} (${H.esc(p.stop_basis)}) · target 1 ${H.inr(p.target_1)}${p.target_2 ? ' · target 2 ' + H.inr(p.target_2) : ''} · R:R 1:${num(p.risk_reward)}${p.reject_reason ? `<br><span class="bad">${H.esc(p.reject_reason)}</span>` : ''}<br><span class="ag-muted">${H.esc(p.trailing_rule)} Invalidation: ${H.esc(p.invalidation)}</span></div>` : ''}
+    ${rk ? `<div class="ag-box"><h5>Risk Manager <span class="${rk.approved ? 'ok' : 'bad'}">${rk.approved ? 'approved' : 'veto'}</span></h5>${rk.approved ? `${rk.position_size_qty} shares, ${H.inr(rk.risk_amount)} at risk (limit ${H.inr(rk.risk_limit)} of ${H.inr(rk.capital)})${rk.capped_by_cash ? ' - capped by cash' : ''}` : H.esc(rk.veto_reason)}<br><span class="ag-muted">Open trades ${rk.open_trades} · day P&amp;L ${H.inr(rk.day_pnl)} (limit ${H.inr(rk.daily_loss_limit)})</span></div>` : ''}
+    ${ex ? `<div class="ag-box"><h5>Portfolio / Exposure <span class="${ex.approved ? 'ok' : 'bad'}">${ex.approved ? 'approved' : 'veto'}</span></h5>${ex.veto_reason ? H.esc(ex.veto_reason) + '<br>' : ''}<span class="ag-muted">${H.esc(ex.current_exposure_summary)}</span></div>` : ''}</div>` : '';
+  const why = f && f.reason ? `<div class="ag-muted">${H.esc(f.reason)}</div>` : '';
+  return `<details class="ag-stock" data-k="${H.esc(s.code)}"><summary>${head}</summary><div class="ag-body">${why}${gates}${an}${debate}${judge}${exec}</div></details>`;
+}
+
+function renderIndex() {
+  const run = A.run, recs = (run && run.index_recs) || [];
+  const ixs = ((run && run.stocks) || []).filter((s) => s.kind === 'index');
+  if (!ixs.length) { $('agIndex').innerHTML = ''; return; }
+  const rows = recs.map((r) => { const k = r.contract || {};
+    return `<tr><td><b>${H.esc(r.name || r.symbol)}</b></td><td><span class="dec ${r.side}">${r.side === 'BUY' ? 'UP' : 'DOWN'}</span> ${H.esc(r.conviction)}</td>
+      <td class="num">${num(r.level)}</td><td class="num">${num(r.stop)} <span class="ag-muted">(${num(r.stop_pct)}%)</span></td>
+      <td class="num">${num(r.target_1)} / ${num(r.target_2)}</td>
+      <td>${H.esc(k.symbol)} ${H.esc(k.expiry)} ${k.strike} ${H.esc(k.option_type)} @ ${H.inr(k.premium)} <span class="ag-muted">(lot ${k.lot_size}, delta ${k.delta ?? '?'})</span></td>
+      <td class="num">${r.lots} lot${r.lots > 1 ? 's' : ''}<br><span class="ag-muted">${H.inr(r.premium_outlay)} · risk ${H.inr(r.risk_amount)}</span></td>
+      <td><a href="${H.esc(r.options_url)}">Options page →</a></td></tr>`; }).join('');
+  const rest = ixs.filter((s) => !recs.some((r) => r.code === s.code)).map((s) => `${H.esc(s.name)}: ${H.esc(s.final ? (s.final.vetoed_by ? 'stopped by ' + short(s.final.vetoed_by) + ' - ' : '') + (s.final.reason || s.final.decision) : 'awaiting the Claude agents')}`);
+  $('agIndex').innerHTML = `<h4>Index ideas <span class="ag-muted">- traded through index options on the Options page (an index can't go on the stock order list)</span></h4>`
+    + (rows ? `<div class="ag-grid" style="grid-template-columns:1fr"><table><thead><tr><th>Index</th><th>View</th><th class="num">Level</th><th class="num">Stop</th><th class="num">Target 1 / 2</th><th>Option</th><th class="num">Size</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="ag-muted">No index idea in this run.</p>')
+    + (rest.length ? `<p class="ag-muted">${rest.join('<br>')}</p>` : '');
+}
+
+function renderStocks() {
+  const run = A.run, st = (run && run.stocks) || [];
+  keepOpen($('agStocks'), () => {
+    $('agStocks').innerHTML = st.length ? '<h4>Stocks · open one to see every agent</h4>' + st.map(stockCard).join('') : '';
+  });
+}
+
+function renderEvents() {
+  EV = (A.events || []).slice();
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  if (!$('evDate').value) $('evDate').value = today;
+  const rows = EV.filter((e) => e.date >= today).map((e) => `<tr><td>${H.esc(e.date)}</td><td>${H.esc(e.time || 'all day')}</td><td>${H.esc(e.title)}</td>
+    <td>${H.esc(e.impact)}</td><td>${H.esc((e.symbols || []).map((x) => x.replace('.NS', '')).join(', ') || 'market')}</td>
+    <td><button class="linkbtn" data-ev-del="${H.esc(e.id)}">remove</button></td></tr>`).join('');
+  $('agEvents').innerHTML = rows ? `<table><thead><tr><th>Date</th><th>Time</th><th>Event</th><th>Impact</th><th>For</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+    : '<span class="ag-muted">No upcoming events. Add RBI / Fed / CPI times or a stock\'s results day below.</span>';
+}
+
+function renderWeights() {
+  const W = A.weights || {}, S = (A.suggestions || {}).suggested_weights || [], pending = S.filter((s) => s.status === 'pending');
+  const head = '<tr><th>Regime</th>' + (A.analysts || []).map((a) => `<th class="num">${H.esc(short(a))}</th>`).join('') + '</tr>';
+  const rows = (A.regimes || []).map((r) => `<tr><td>${H.esc(r)}</td>` + (A.analysts || []).map((a) => `<td class="num">${num((W[r] || {})[a], 2)}</td>`).join('') + '</tr>').join('');
+  const sug = pending.length ? `<p><b>${pending.length} suggestion(s)</b> from ${(A.suggestions || {}).days} reviewed day(s) <button class="btn" data-w-all="approve">Approve all</button> <button class="btn ghost" data-w-all="reject">Reject all</button></p>
+    <table><thead><tr><th>Analyst</th><th>Regime</th><th class="num">Now</th><th class="num">New</th><th>Why</th><th></th></tr></thead><tbody>` +
+    pending.map((s) => `<tr><td>${H.esc(short(s.agent_id))}</td><td>${H.esc(s.regime)}</td><td class="num">${num(s.old_weight)}</td><td class="num"><b>${num(s.new_weight)}</b></td>
+      <td>${H.esc(s.reason)}</td><td><button class="linkbtn" data-w="approve" data-id="${H.esc(s.id)}">approve</button> · <button class="linkbtn" data-w="reject" data-id="${H.esc(s.id)}">reject</button></td></tr>`).join('') + '</tbody></table>'
+    : '<p class="ag-muted">No pending suggestions. The Weight Optimizer suggests after each review; nothing changes until you approve.</p>';
+  const hist = (A.weight_history || []).slice().reverse().slice(0, 6).map((h) => `${h.time.slice(0, 16).replace('T', ' ')} ${short(h.agent)} in ${h.regime}: ${h.old} → ${h.new}`);
+  $('agWeights').innerHTML = `<table><thead>${head}</thead><tbody>${rows}</tbody></table>${sug}${hist.length ? '<span class="ag-muted">Changes: ' + H.esc(hist.join(' · ')) + '</span>' : ''}`;
+}
+
+function renderReview() {
+  const R = A.review;
+  if (!R) { $('agReviewBox').innerHTML = '<span class="ag-muted">No review yet. After the close (or with <b>Review day</b>) each journal entry is replayed on its candles.</span>'; return; }
+  const d = R.daily_stats || {};
+  const acc = (R.per_agent_accuracy || []).filter((r) => r.regime === 'ALL').sort((a, b) => b.accuracy - a.accuracy);
+  $('agReviewBox').innerHTML = `<b>${H.esc(R.date)}</b>: ${d.entries} journal entries, ${d.trades} order(s)` + (d.trades ? `, win rate ${Math.round((d.win_rate || 0) * 100)}%, average ${num(d.avg_r)}R` : '') + list(R.lessons)
+    + (acc.length ? '<table><thead><tr><th>Agent</th><th class="num">Matched</th><th class="num">Accuracy</th></tr></thead><tbody>' + acc.map((r) => `<tr><td>${H.esc(short(r.agent))}</td><td class="num">${r.matches}/${r.signals}</td><td class="num">${Math.round(r.accuracy * 100)}%</td></tr>`).join('') + '</tbody></table>' : '');
+}
+
+function changed(key, value) { const s = JSON.stringify(value); if (sig[key] === s) return false; sig[key] = s; return true; }
+
+function render(state, helpers) {
+  H = helpers; A = state || {};
+  const run = A.run, J = A.job || {};
+  renderHead();
+  if (changed('flow', [run && run.id, run && run.status, (A.registry || []).length])) renderFlow();
+  if (changed('run', [run && run.id, run && run.status, run && run.finished, run && run.publish_errors])) { renderMarket(); renderIndex(); renderStocks(); }
+  if (changed('events', A.events)) renderEvents();
+  if (changed('weights', [A.weights, A.suggestions, A.weight_history])) renderWeights();
+  if (changed('review', A.review)) renderReview();
+}
+
+async function start(what) {
+  try {
+    await post(URLS.run, { what, count: parseInt($('agCount').value, 10) || 8, codes: $('agCodes').value });
+    H.toast(what === 'all' ? 'All 20 agents started - this takes a few minutes.' : 'The analysts started - about a minute.', 'success');
+  } catch (e) { H.toast(e.message, 'error'); }
+  H.refresh();
+}
+$('agAnalyse').addEventListener('click', () => start('analyse'));
+$('agAll').addEventListener('click', () => { if (confirm('Run all 20 agents now? The four Claude agents run through the Anthropic API (it costs money) and the approved orders replace the list below.')) start('all'); });
+$('agReview').addEventListener('click', async () => {
+  try { await post(URLS.review); H.toast('Reviewing today...', 'success'); } catch (e) { H.toast(e.message, 'error'); }
+  H.refresh();
+});
+async function saveEvents(list_, msg) {
+  try { const d = await post(URLS.events, { events: list_ }); A.events = d.events; sig.events = null; renderEvents(); if (msg) H.toast(msg, 'success'); }
+  catch (e) { H.toast(e.message, 'error'); }
+}
+$('agEventForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const ev = { date: $('evDate').value, time: $('evTime').value, title: $('evTitle').value.trim(), impact: $('evImpact').value, symbols: $('evSymbols').value };
+  saveEvents([...EV, ev], 'Event added.').then(() => { $('evTitle').value = ''; $('evSymbols').value = ''; $('evTime').value = ''; });
+});
+$('agentsBox').addEventListener('click', async (e) => {
+  const del = e.target.closest('[data-ev-del]');
+  if (del) { saveEvents(EV.filter((x) => x.id !== del.dataset.evDel), 'Event removed.'); return; }
+  const one = e.target.closest('[data-w]'), all = e.target.closest('[data-w-all]');
+  if (one || all) {
+    const action = one ? one.dataset.w : all.dataset.wAll;
+    const ids = one ? [one.dataset.id] : ((A.suggestions || {}).suggested_weights || []).filter((s) => s.status === 'pending').map((s) => s.id);
+    try {
+      const d = await post(URLS.weights, { action, ids });
+      A.weights = d.weights; A.suggestions = d.suggestions; sig.weights = null; renderWeights();
+      const blocked = (d.done || []).filter((s) => s.status === 'blocked').length;
+      H.toast(`${action === 'approve' ? 'Approved' : 'Rejected'} ${d.done.length - blocked}` + (blocked ? `, ${blocked} blocked (a weight moves at most 0.1 a day)` : ''), 'success');
+    } catch (err) { H.toast(err.message, 'error'); }
+  }
+});
+return { render };
+})();
+</script>

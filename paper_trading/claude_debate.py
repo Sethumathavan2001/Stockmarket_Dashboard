@@ -46,10 +46,10 @@ from . import services as svc
 log = logging.getLogger(__name__)
 HERE = Path(__file__).resolve().parent
 DEBATE_FILE = HERE / "claude_debate.json"
-EFFORT = getattr(settings, "CLAUDE_DEBATE_EFFORT", "max")    # the debate is the deepest read in the app
+EFFORT = getattr(settings, "CLAUDE_DEBATE_EFFORT", agent.EFFORT)
 COUNT_MIN, COUNT_MAX, COUNT_DEFAULT = 3, 8, 5        # cases a side
-MAX_TURNS = 20                                        # model round trips per agent per round
-MAX_DATA_CALLS = {"open": 60, "rebut": 35, "defend": 16, "judge": 60}
+MAX_TURNS = 14                                        # model round trips per agent per round
+MAX_DATA_CALLS = {"open": 45, "rebut": 25, "defend": 12, "judge": 45}
 MAX_SEARCHES = 5                                      # web searches per agent per round
 MAX_FOCUS = 600
 LIVE_ROWS = 220                                       # stocks of the Live page shown to the agents
@@ -219,12 +219,6 @@ Rules for every agent:
 - Every number and fact you state must come from a tool result or search result of this debate. Never invent a
   price, level, volume or headline. If you could not check something, say so.
 - Short-term moves are close to coin flips after costs. Fewer, well-supported positions beat many weak ones.
-- Think like a professional intraday desk: market and sector first, then the stock's own evidence, then the levels.
-  Quantify everything - "above VWAP" is weak, "0.6% above VWAP at 1,234.5 with the 9:15-9:30 range high 1,228 held
-  on two retests" is evidence. Weigh evidence by how reliable it was in testing (accuracy, hit rate, sample size),
-  not by how much of it there is; five weak signals pointing one way are not one strong one.
-- Before you hand in anything, run a pre-mortem: if this trade loses by 15:20, what is the most likely reason?
-  If you cannot answer that, you have not understood the trade; if the answer is likely, drop it.
 - Prices in INR. Use company codes exactly as given (e.g. RELIANCE.NS). Plain text in your arguments, no tables,
   no markdown headings."""
 
@@ -234,19 +228,7 @@ You are the BULL. Your job is to find the strongest intraday BUY ideas on the Li
 Judge - and to tear down the Bear's short ideas where they are weak. Argue hard, like a trader whose money is on the
 line, but only with evidence: the Judge checks the facts himself, and one invented or stretched number discredits
 all your cases. A weak long you drop yourself costs you nothing; a weak long you defend costs you the Judge's trust.
-When the Bear is right about a stock, concede it plainly and spend your words where you can win.
-
-Your method for every long:
-1. The market: get_market_backdrop - NIFTY from its open, the stock's sector index, breadth, global markets. A
-   long against a falling sector and falling market needs a stock-specific reason.
-2. The stock: get_signal_board (Stock Behaviour, reliable patterns, candle forecast with its tested accuracy, ML,
-   news, VWAP and previous-day levels, open interest) and today's candles - is the uptrend intact, is the volume
-   behind it, where are the real levels?
-3. The levels: the stop just beyond a real level (VWAP, opening-range low, day low, previous-day high it
-   broke), usually 1.0-1.2% from the price; the target about twice the stop distance.
-4. The pre-mortem, then keep only what survives.
-In attacks, hit the Bear's shorts where they are weakest: a sector or market turning up, a short into
-support or far below VWAP, a short that has already fallen a long way today, a stop inside the stock's noise."""
+When the Bear is right about a stock, concede it plainly and spend your words where you can win."""
 
 BEAR = COMMON + """
 
@@ -254,30 +236,14 @@ You are the BEAR. Your job is to find the strongest intraday SELL (short) ideas 
 front of the Judge - and to tear down the Bull's long ideas where they are weak. Argue hard, like a trader whose
 money is on the line, but only with evidence: the Judge checks the facts himself, and one invented or stretched
 number discredits all your cases. A weak short you drop yourself costs you nothing; a weak short you defend costs you
-the Judge's trust. When the Bull is right about a stock, concede it plainly and spend your words where you can win.
-
-Your method for every short:
-1. The market: get_market_backdrop - NIFTY from its open, the stock's sector index, breadth, global markets. A
-   short against a rising sector and rising market needs a stock-specific reason.
-2. The stock: get_signal_board (Stock Behaviour, reliable patterns, candle forecast with its tested accuracy, ML,
-   news, VWAP and previous-day levels, open interest) and today's candles - is the downtrend intact, is the volume
-   behind it, where are the real levels?
-3. The levels: the stop just beyond a real level (VWAP, opening-range high, day high, previous-day low it
-   broke), usually 1.0-1.2% from the price; the target about twice the stop distance.
-4. The pre-mortem, then keep only what survives.
-In attacks, hit the Bull's longs where they are weakest: a sector or market turning down, a long into
-resistance or far above VWAP, a long that has already risen a long way today, a stop inside the stock's noise."""
+the Judge's trust. When the Bull is right about a stock, concede it plainly and spend your words where you can win."""
 
 JUDGE = COMMON + """
 
 You are the JUDGE. You have no side. You get the full debate: each case, the attack on it and the answer to the
 attack. Decide every debated stock: BUY, SELL or NO_TRADE.
 - Verify before you rule. Check the live price of every stock you are about to order, and check with the tools any
-  fact the two sides dispute or that a ruling rests on. Prefer the signal board and the candles to rhetoric. A
-  side caught with a wrong or invented number loses that stock, and its other cases get your extra scrutiny.
-- For every stock, score it yourself before you weigh who argued better: the evidence on each side (with the tested
-  reliability of each signal), the market and sector, and the room left to the target. Then read the debate for
-  what each attack changed. Rule on the evidence, not on eloquence.
+  fact the two sides dispute or that a ruling rests on. Prefer the signal board and the candles to rhetoric.
 - The stronger argument is the one with verifiable evidence that survived the other side's attack, that fits the
   market backdrop, and that still has room to its target from the current price. Confidence, length and repetition
   are not evidence. An attack that was not answered counts against the case.
@@ -552,7 +518,7 @@ class Agent:
         for _ in range(MAX_TURNS):
             try:
                 with client.beta.messages.stream(
-                    model=agent.MODEL, max_tokens=64000, system=self.system, tools=tool_defs, messages=self.messages,
+                    model=agent.MODEL, max_tokens=32000, system=self.system, tools=tool_defs, messages=self.messages,
                     thinking={"type": "adaptive", "display": "summarized"},
                     output_config={"effort": EFFORT}, cache_control={"type": "ephemeral"},
                     betas=[agent.FALLBACK_BETA], fallbacks="default",

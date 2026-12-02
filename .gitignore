@@ -28,6 +28,7 @@ paper_trading/claude_orders2.json
 paper_trading/claude_orders_chat.json
 paper_trading/claude_chat.json
 paper_trading/claude_debate.json
+paper_trading/claude_orders_agents.json
 
 # Local secrets (ANTHROPIC_API_KEY ...)
 .env
