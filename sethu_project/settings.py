@@ -1,4 +1,6 @@
 import os
+import sys
+import tempfile
 from pathlib import Path
 
 # joblib (used by scikit-learn) probes the CPU with "wmic", which newer Windows lacks, and prints a
@@ -100,7 +102,14 @@ DATABASES = {
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.locmem.LocMemCache"
-    }
+    },
+    # One cache for every process - the server, the Claude Orders refresh workers and manage.py commands - so
+    # they share what they fetched (Google News, which refuses bursts with HTTP 429).  Tests get their own.
+    "shared": ({"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "shared"}
+               if "test" in sys.argv else
+               {"BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+                "LOCATION": Path(tempfile.gettempdir()) / "sethu_project_cache",
+                "OPTIONS": {"MAX_ENTRIES": 10000}}),
 }
 LOGGING = {
     "version": 1,

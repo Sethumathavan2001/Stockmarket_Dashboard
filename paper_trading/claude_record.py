@@ -18,7 +18,8 @@ A stock recommended on the same side in several lists in one day counts once, fr
 included.  A day is scored once it has closed; results are kept in logs/claude_outcomes.json, and the candles in
 logs/claude_candles/<day>/<stock>.json, so scoring again never needs Angel One.
 
-  update()          score every finished recommendation not scored yet (Angel One candles, a read-only data call)
+  update()          score every finished recommendation not scored yet (Angel One candles, a read-only data call), and
+                    replay the finished option orders (claude_option_record.py)
   start_update()    the same in a background thread - after each Refresh
   records()         {code: {"profit", "loss", "flat", "from", "to"}}
   python manage.py score_claude_orders
@@ -79,11 +80,13 @@ def _made(row):
 
 
 def recommendations():
-    """[(made, rec)] from every saved list, oldest first."""
+    """[(made, rec)] from every saved list of stocks, oldest first (option lists have premiums, not a stock's candles)."""
     from .models import ClaudeOrderList
 
     out = []
     for row in ClaudeOrderList.objects.order_by("generated"):
+        if row.payload.get("category") == "options":
+            continue
         for rec in row.payload.get("orders") or []:
             if rec.get("id") and rec.get("code") and rec.get("side") in ("BUY", "SELL"):
                 out.append((_made(row), rec))
@@ -148,7 +151,8 @@ def _todo(scored, rec):
 
 
 def update(now=None, candles=saved_candles):
-    """Score the finished recommendations not scored yet.  Returns {"scored", "kept_for_later"}."""
+    """Score the finished recommendations not scored yet, then the option orders.  Returns {"scored", "kept_for_later",
+    "options_scored", "options_kept_for_later"} (the last two only with Angel One's candles)."""
     from paper_trading import angel
 
     now = now or datetime.now(IST)
@@ -184,7 +188,13 @@ def update(now=None, candles=saved_candles):
             scored = {**load(), **new}
             _save(scored)
         cache.delete_many([RECORDS_KEY, LEARN_KEY])
-    return {"scored": len(new), "kept_for_later": later}
+    out = {"scored": len(new), "kept_for_later": later}
+    if candles is saved_candles:                              # the option orders too (claude_option_record), one lot each
+        from . import claude_option_record
+
+        opt = claude_option_record.update(now)
+        out.update(options_scored=opt["scored"], options_kept_for_later=opt["kept_for_later"])
+    return out
 
 
 def start_update():

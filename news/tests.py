@@ -1,7 +1,10 @@
+import time
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.test import TestCase
 
 from market.models import Company
@@ -32,6 +35,7 @@ NSE = [
 class FetchTests(TestCase):
     def setUp(self):
         cache.clear()
+        caches["shared"].clear()
         Company.objects.create(name="Coal India Limited", code="COALINDIA.NS", exchange="NSE", sector="Energy")
         Company.objects.create(name="Larsen & Toubro Limited", code="LT.NS", exchange="NSE")
 
@@ -85,6 +89,78 @@ class FetchTests(TestCase):
         self.assertEqual(len(out["news"]), 1)
         self.assertEqual(out["announcements"], [])
         self.assertIn("NSE announcements", out["errors"][0])
+
+
+class GoogleNewsTests(TestCase):
+    """Google News refuses bursts (HTTP 429): results are shared, requests spaced, and a 429 pauses them all."""
+
+    def setUp(self):
+        cache.clear()
+        caches["shared"].clear()
+        self.coal = Company.objects.create(name="Coal India Limited", code="COALINDIA.NS", exchange="NSE")
+        self.lt = Company.objects.create(name="Larsen & Toubro Limited", code="LT.NS", exchange="NSE")
+        patcher = mock.patch.object(fetch.time, "sleep")
+        self.sleep = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def refused(self, retry_after=None):
+        return fetch.SourceError("HTTP 429", status=429, retry_after=retry_after)
+
+    def test_results_are_shared_between_processes(self):
+        with mock.patch.object(fetch, "_nse_json", return_value=[]), \
+                mock.patch.object(fetch, "_get", return_value=NS(content=GOOGLE)) as get:
+            fetch.stock_news(self.coal)
+            cache.clear()                                                    # another process: its own memory
+            out = fetch.stock_news(self.coal)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(out["news"][0]["source"], "Moneycontrol")
+        self.assertEqual(out["errors"], [])
+
+    def test_a_429_pauses_every_request_and_serves_the_last_copy(self):
+        with mock.patch.object(fetch, "_get", return_value=NS(content=GOOGLE)):
+            items, _ = fetch.google_news(self.coal)
+        key = "news:google:COALINDIA.NS"
+        caches["shared"].set(key, {**caches["shared"].get(key), "at": time.time() - fetch.GOOGLE_FRESH - 1})
+        with mock.patch.object(fetch, "_get", side_effect=self.refused()) as get, \
+                mock.patch.object(fetch, "_nse_json", return_value=[]), \
+                self.assertLogs("news.fetch", "WARNING") as logs:
+            old, note = fetch.google_news(self.coal)                         # Google refuses: the last copy
+            with self.assertRaises(fetch.RateLimited):
+                fetch.google_news(self.lt)                                   # paused: nothing sent, no copy
+            out = fetch.stock_news(self.lt)
+        self.assertEqual(old, items)
+        self.assertIn("HTTP 429", note)
+        self.assertIn("showing the copy from", note)
+        self.assertEqual(get.call_count, 1)                                  # only the first request went out
+        self.assertEqual(len(logs.records), 1)                               # one line, not one per stock
+        self.assertIn("paused until", out["errors"][-1])
+
+    def test_the_pause_follows_retry_after_and_doubles_when_refused_again(self):
+        began, until = fetch._google_refused(None)
+        self.assertTrue(began)
+        self.assertAlmostEqual(until - time.time(), fetch.GOOGLE_PAUSE, delta=5)
+        self.assertFalse(fetch._google_refused(None)[0])                     # already paused
+        state = caches["shared"].get(fetch.GOOGLE_STATE)
+        caches["shared"].set(fetch.GOOGLE_STATE, {**state, "paused_until": time.time() - 1})
+        _, until = fetch._google_refused(None)
+        self.assertAlmostEqual(until - time.time(), 2 * fetch.GOOGLE_PAUSE, delta=5)
+        caches["shared"].clear()
+        _, until = fetch._google_refused(120)
+        self.assertAlmostEqual(until - time.time(), 120, delta=5)
+
+    def test_requests_are_spaced(self):
+        fetch._google_turn()
+        self.sleep.assert_not_called()
+        fetch._google_turn()
+        self.assertEqual(self.sleep.call_count, 1)
+        self.assertTrue(0 < self.sleep.call_args[0][0] <= fetch.GOOGLE_GAP)
+
+    def test_retry_after_header(self):
+        self.assertEqual(fetch._retry_after("120"), 120)
+        later = datetime.now(timezone.utc) + timedelta(minutes=5)
+        self.assertAlmostEqual(fetch._retry_after(format_datetime(later, usegmt=True)), 300, delta=5)
+        self.assertIsNone(fetch._retry_after(None))
+        self.assertIsNone(fetch._retry_after("soon"))
 
 
 class ViewTests(TestCase):

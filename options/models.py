@@ -10,8 +10,9 @@ PRODUCTS = [(NRML, "NRML - carry to expiry"), (MIS, "MIS - intraday, squared off
 
 class OptionAccount(models.Model):
     """
-    An option trading wallet: "options:1" trades live, "options:replay" trades past days on a replay clock
-    (replay_date + replay_time).  `balance` is cash; margin blocked by short positions sits on the positions.
+    An option trading account: "options:1" trades live with the money of Paper Trading 2's wallet (its `balance` is not
+    used - see options/services.wallet), "options:replay" trades past days on a replay clock (replay_date + replay_time)
+    with its own `balance`: cash; the margin blocked by short positions sits on the positions.
     """
 
     owner_key = models.CharField(max_length=120, unique=True)

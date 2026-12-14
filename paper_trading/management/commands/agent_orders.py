@@ -9,6 +9,8 @@
                                                    planner, risk, exposure -> orders published + journal
     python manage.py agent_orders review [--date YYYY-MM-DD]
                                                    the end-of-day review and weight suggestions
+Add --options to analyse, show and decide for the NIFTY options run (the Options tab of the Claude Orders pages) -
+what /option-orders in Claude Code runs: the Judge also gives option_style, and decide builds the option trades.
 """
 import json
 import sys
@@ -17,7 +19,7 @@ from datetime import date
 from django.core.management.base import BaseCommand, CommandError
 
 from paper_trading.agents import claude as cl
-from paper_trading.agents import config, learning, pipeline
+from paper_trading.agents import config, learning, option_orders, pipeline, watch
 
 
 def _pct(v):
@@ -38,6 +40,8 @@ class Command(BaseCommand):
         parser.add_argument("--out", help="show: write to this file instead of printing")
         parser.add_argument("--dry-run", action="store_true", help="decide: check and plan, publish nothing, save nothing")
         parser.add_argument("--date", help="review: the day (default today)")
+        parser.add_argument("--options", action="store_true",
+                            help="analyse / show / decide: the NIFTY options run (the Options tab) instead of the stocks")
 
     def handle(self, *args, **o):
         try:
@@ -49,23 +53,27 @@ class Command(BaseCommand):
     # ------------------------------------------------------------ analyse
     def _analyse(self, o):
         codes = [c for c in o["codes"].replace(" ", ",").split(",") if c.strip()] or None
+        stage = lambda t: self.stdout.write(f"  ... {t}")
         try:
-            run = pipeline.analyse(count=o["count"], codes=codes, stage=lambda t: self.stdout.write(f"  ... {t}"))
+            run = (option_orders.analyse(stage=stage) if o["options"] else
+                   pipeline.analyse(count=o["count"], codes=codes, stage=stage))
         except ValueError as exc:
             raise CommandError(str(exc))
         self._print_run(run)
 
     # ------------------------------------------------------------ show
     def _show(self, o):
-        run = pipeline.load_run(o["run"])
+        run = pipeline.load_run(o["run"], mode=option_orders.MODE if o["options"] else None)
         if run is None:
-            raise CommandError("No run yet - run `manage.py agent_orders analyse` first.")
+            raise CommandError(f"No run yet - run `manage.py agent_orders analyse{' --options' if o['options'] else ''}` first.")
         if o["template"]:
-            text = json.dumps(self._template(run), indent=1, ensure_ascii=False)
+            text = json.dumps(self._template(run, options=o["options"]), indent=1, ensure_ascii=False)
         elif o["json"]:
             text = json.dumps(cl.brief(run), indent=1, ensure_ascii=False, default=str)
         else:
             self._print_run(run)
+            if o["options"] and run["status"] == "decided":
+                self._print_options(run, dry_run=False)
             return
         if o["out"]:
             with open(o["out"], "w", encoding="utf-8") as f:
@@ -75,19 +83,25 @@ class Command(BaseCommand):
             self.stdout.write(text)
 
     @staticmethod
-    def _template(run):
+    def _template(run, options=False):
         codes = pipeline.debated_codes(run)
         case = lambda c: {"company_code": c, "thesis": "", "supporting_points": [{"point": "", "source_agent": "technical"}],
                           "biggest_weakness": "", "conviction": 0}
+        style = {"option_style": "NONE"} if options else {}
+        rules = {"source_agent": cl.SOURCES, "agents_agreeing / agents_disagreeing": cl.DECIDERS,
+                 "conviction / confidence": "whole numbers 0-100", "stronger_side": ["BULL", "BEAR", "NEITHER"],
+                 "decision": ["BUY", "SELL", "NO_TRADE"], "min_confidence": config.cfg()["min_confidence"],
+                 "note": "Delete this _rules key before deciding."}
+        if options:
+            rules["option_style"] = {"BUY": "option buying fits the view better", "SELL": "option selling fits better",
+                                     "NONE": "with NO_TRADE"}
         return {"bull": {"cases": [case(c) for c in codes]}, "bear": {"cases": [case(c) for c in codes]},
                 "devil": {"reviews": [{"company_code": c, "stronger_side": "NEITHER", "challenges": [""],
                                        "does_case_survive": False} for c in codes]},
                 "judge": {"decisions": [{"company_code": c, "decision": "NO_TRADE", "confidence": 0, "summary": "",
-                                         "deciding_factors": [], "agents_agreeing": [], "agents_disagreeing": []} for c in codes]},
-                "_rules": {"source_agent": cl.SOURCES, "agents_agreeing / agents_disagreeing": cl.DECIDERS,
-                           "conviction / confidence": "whole numbers 0-100", "stronger_side": ["BULL", "BEAR", "NEITHER"],
-                           "decision": ["BUY", "SELL", "NO_TRADE"], "min_confidence": config.cfg()["min_confidence"],
-                           "note": "Delete this _rules key before deciding."}}
+                                         "deciding_factors": [], "agents_agreeing": [], "agents_disagreeing": [], **style}
+                                        for c in codes]},
+                "_rules": rules}
 
     # ------------------------------------------------------------ decide
     def _decide(self, o):
@@ -100,12 +114,16 @@ class Command(BaseCommand):
             raise CommandError(f"Can't read {o['file']}: {exc}")
         if isinstance(answers, dict):
             answers.pop("_rules", None)
-        run, errors = pipeline.decide_from(answers, run_id=o["run"], dry_run=o["dry_run"])
+        decide = option_orders.decide_from if o["options"] else pipeline.decide_from
+        run, errors = decide(answers, run_id=o["run"], dry_run=o["dry_run"])
         if errors:
             self.stdout.write("The answers did not pass the checks:")
             for e in errors[:40]:
                 self.stdout.write(f"  - {e}")
             raise CommandError(f"{len(errors)} problem(s) - fix the file and run decide again.")
+        if o["options"]:
+            self._print_options(run, o["dry_run"])
+            return
         self.stdout.write(("DRY RUN - nothing published, nothing saved.\n" if o["dry_run"] else "")
                           + f"Run {run['id']}: {run['orders']} order(s) published"
                           + (f", {run['would_order']} would be ordered" if o["dry_run"] else "")
@@ -131,13 +149,58 @@ class Command(BaseCommand):
             elif f.get("reason"):
                 line += f" {f['reason'][:160]}"
             self.stdout.write(line)
+        if not o["dry_run"]:
+            rows = watch.today()["watch"]
+            self.stdout.write(f"Watch list of today (near misses, not orders): {len(rows) or 'none'}")
+            for r in rows:
+                need = f" | in the way: {r['level']}" if r["level"] else ""
+                conf = f" {r['confidence']}%" if r["confidence"] is not None else ""
+                self.stdout.write(f"  {r['time'][11:16]} {r['code']:16} {r['side']:4}{conf}{need} | stopped by "
+                                  f"{config.NAMES.get(r['stopped_by'], r['stopped_by'])}: {r['reason'][:160]}")
+
+    def _print_options(self, run, dry_run):
+        w = self.stdout.write
+        recs = run.get("option_recs") or []
+        acct = run.get("account") or {}
+        w(("DRY RUN - nothing saved.\n" if dry_run else "") + f"Options run {run['id']}: {len(recs)} recommendation(s)")
+        if acct:
+            w(f"Paper Trading 2: capital Rs {acct.get('capital', 0):,.0f}, free Rs {acct.get('available', 0):,.0f}, "
+              f"day P&L Rs {acct.get('day_pnl', 0):,.0f}, {len(acct.get('positions') or [])} open option position(s).")
+        for s in run["stocks"]:
+            f, r = s.get("final") or {}, s.get("option_rec")
+            line = f"{s['code']:16} {f.get('decision', '?'):8}"
+            if f.get("vetoed_by"):
+                line += f" stopped by {config.NAMES.get(f['vetoed_by'], f['vetoed_by'])}: {f.get('reason')}"
+            elif not r:
+                line += f" {(f.get('reason') or '')[:160]}"
+            w(line)
+            if not r:
+                continue
+            w(f"  view {r['view']} at {r['confidence']}% ({r['conviction']}): NIFTY {r['level']} stop {r['stop']} target "
+              f"{r['target_1']} / {r['target_2']} | expiry {r['expiry']} ({r['days_to_expiry']} days), ATM IV {r['atm_iv']}%"
+              f" | Judge's pick: {option_orders.STYLE_LABEL.get(r['option_style'], r['option_style']).lower()}")
+            for t in r["trades"]:
+                k = t.get("contract") or {}
+                name = f"{k.get('symbol')} {k.get('expiry')} {k.get('strike', 0):g} {k.get('option_type')}" if k else "no contract"
+                head = f"  {t['label']:15} {t['action']} {name}"
+                if t.get("entry") is not None:
+                    head += (f" @ {t['entry']} stop {t['stop']} (NIFTY {t['stop_level']}) target {t['target']} (NIFTY "
+                             f"{t['target_level']}) R:R 1:{t['rr']}"
+                             + (f", {t['flat']} at 15:20 if NIFTY stands still" if t.get("flat") is not None else ""))
+                if t["approved"]:
+                    money = (f"premium Rs {t['premium_value']:,.0f}" if t["action"] == "BUY" else
+                             f"margin Rs {t['margin']:,.0f}, credit Rs {t['premium_value']:,.0f}")
+                    head += f" x {t['lots']} lot(s) = {t['quantity']} | {money} | risk Rs {t['risk_amount']:,.0f}"
+                else:
+                    head += f" | stopped by {config.NAMES.get(t['vetoed_by'], t['vetoed_by'])}: {t['veto_reason']}"
+                w(head)
 
     # ------------------------------------------------------------ review
     def _review(self, o):
         day = date.fromisoformat(o["date"]) if o["date"] else None
         rev, sug = learning.review_and_suggest(day)
         if rev is None:
-            self.stdout.write("No journal entries for that day - nothing to review.")
+            self.stdout.write("Nothing to review: no journal entries for that day, or its candles could not be read.")
             return
         self.stdout.write(json.dumps(rev["daily_stats"], indent=1))
         for line in rev["lessons"]:
@@ -158,6 +221,10 @@ class Command(BaseCommand):
                 w(f"    {e}")
         if m.get("missing"):
             w(f"Not read: {'; '.join(m['missing'])}")
+        for x in run.get("live_lists") or []:
+            w(f"Live page, {x['name']}: {x['stocks']} stock(s), {x['near']} still under "
+              f"{(run.get('config') or {}).get('chase_pct', 4):g}% - checked: "
+              f"{', '.join(c.removesuffix('.NS') for c in x['checked']) or 'none'}")
         for s in run.get("skipped") or []:
             w(f"Skipped {s['code']}: {s['reason']}")
         for s in run["stocks"]:
@@ -184,4 +251,15 @@ class Command(BaseCommand):
                 w(f"  silent (nothing to go on): {', '.join(silent)}")
             if s.get("missing"):
                 w(f"  not read: {'; '.join(s['missing'])}")
+            m = s.get("option_menu")
+            if m:
+                w(f"  options: expiry {m['expiry']} ({m['days_to_expiry']} days), lot {m['lot_size']}, spot {m['spot']}, "
+                  f"ATM {m['atm']:g}, ATM IV {m['atm_iv']}%{' (an older chain)' if m.get('stale') else ''}")
+                for view in ("up", "down"):
+                    for key in ("buy", "sell"):
+                        k = m[view][key]
+                        if k:
+                            w(f"    {view:4} {'buy  ' if key == 'buy' else 'write'} {k['strike']:g} {k['option_type']} @ {k['premium']} "
+                              f"(bid {k['bid']} / ask {k['ask']}, IV {k['iv']}, delta {k['delta']}, OI {k['oi']}, "
+                              f"change {k['chg_oi']}) - {k['why']}")
         w(f"\n{len(pipeline.debated_codes(run))} stock(s) passed the gatekeepers: {', '.join(pipeline.debated_codes(run)) or 'none'}")

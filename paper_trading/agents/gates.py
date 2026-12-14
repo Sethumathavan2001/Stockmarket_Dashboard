@@ -111,8 +111,10 @@ def sanity(b, now, c=None):
         notes.append("Circuit limits not available.")
     # liquidity
     vol = d.get("volume") if d.get("volume") is not None else q.get("volume_so_far")
-    if vol is not None and vol < c["min_volume"]:
-        issues.append(f"Low liquidity: {int(vol):,} shares traded today (threshold {c['min_volume']:,}).")
+    avg = vwap or ltp                                         # in rupees: a Rs 50,000 stock trades few shares
+    if vol is not None and avg and vol * avg / 1e7 < c["min_turnover_cr"]:
+        issues.append(f"Low liquidity: Rs {vol * avg / 1e7:.1f} crore traded today ({int(vol):,} shares), under the "
+                      f"Rs {c['min_turnover_cr']:g} crore minimum.")
     elif vol is None:
         notes.append("Volume not available.")
     # spread

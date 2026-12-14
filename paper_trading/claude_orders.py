@@ -11,7 +11,13 @@ angel.ACCOUNTS (Vivek, Sethu - see broker.py).
   POST /api/paper/claude-orders/refresh/     rebuild the list from current data (background, see claude_board)
   POST /api/paper/claude-orders/connect/     Connect IP: check each account's connection and log in again
   POST /api/paper/claude-orders/totp/        6-digit code: each account's current Angel One TOTP code
-  GET  /claude-orders/history/               every list made (ClaudeOrderList) and every Vivek / Sethu trade
+  GET  /claude-orders/history/               the P&L calendar of every recommendation (claude_pnl.py) and the lists
+                                             made on one day: ?range=week | 15d | month | 3m | year | custom (&from=&to=),
+                                             &source=all | claude | claude2 | agent | agent2, &day=, &format=csv,
+                                             &category=stocks | options for only those orders, in the calendar, the
+                                             totals and the lists (options: each page's stocks as option trades and the
+                                             option agents' decisions, one lot each - claude_option_record.py)
+  GET|POST /api/paper/claude-orders/history/score/   Score now: replay the finished recommendations not scored yet
 
 Stop loss / target are percentages from the actual fill (editable on the page; the recommendation's by
 default), so the reward-to-risk holds even if the price moved.  Paper: a live market order in book 2
@@ -26,18 +32,18 @@ Each order carries its stock's track record from the earlier lists (claude_recor
 ended in profit and in loss.  The page shows it beside the stock and puts the best records first.
 """
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from market.models import Company
 
-from . import angel, broker, claude_board, claude_record, netroute, surveillance
+from . import angel, broker, claude_board, claude_pnl, claude_record, netroute, surveillance
 from . import services as svc
 from .models import BrokerOrder, ClaudeOrderList, PaperOrder
 
@@ -134,59 +140,130 @@ def _state(account, path=None, board=claude_board):
     return data
 
 
-@require_GET
-def history(request):
-    """Every saved Claude Orders list and every real trade in Vivek's / Sethu's account, newest first."""
-    try:
-        days = max(1, min(365, int(request.GET.get("days") or 30)))
-    except ValueError:
-        days = 30
-    since = svc.today_ist() - timedelta(days=days - 1)
-    acc = request.GET.get("account") or ""
-    trades = BrokerOrder.objects.filter(session__gte=since).order_by("-created_at")
-    if acc in angel.ACCOUNTS:
-        trades = trades.filter(account=acc)
-    trades = list(trades)
-    by_rec = {}
-    for t in trades:
-        if t.status != BrokerOrder.REJECTED or t.account not in by_rec.get(t.rec_id, {}):
-            by_rec.setdefault(t.rec_id, {})[t.account] = t
+HISTORY_RANGES = {"week": ("Week", 7), "15d": ("15 Days", 15), "month": ("Month", 30), "3m": ("3 Months", 91), "year": ("Year", 365)}
+_OLD_DAYS = {1: "week", 7: "week", 30: "month", 90: "3m", 365: "year"}       # links made before ?range=
 
-    totals = {a: {"name": n, "trades": 0, "closed": 0, "wins": 0, "losses": 0, "rejected": 0, "open": 0,
-                  "pnl": 0.0} for a, n in angel.ACCOUNTS.items()}
-    daily = {}
-    for t in trades:
-        tot = totals.setdefault(t.account, {"name": t.account, "trades": 0, "closed": 0, "wins": 0, "losses": 0,
-                                            "rejected": 0, "open": 0, "pnl": 0.0})
-        d = daily.setdefault(t.session, {a: {"trades": 0, "pnl": 0.0} for a in angel.ACCOUNTS})
-        d.setdefault(t.account, {"trades": 0, "pnl": 0.0})
-        if t.status in (BrokerOrder.REJECTED, BrokerOrder.ERROR):
-            tot["rejected"] += 1
-            continue
-        tot["trades"] += 1
-        d[t.account]["trades"] += 1
-        if t.status == BrokerOrder.OPEN or t.status == BrokerOrder.PENDING:
-            tot["open"] += 1
-        if t.pnl is not None:
-            p = float(t.pnl)
-            tot["closed"] += 1
-            tot["pnl"] += p
-            d[t.account]["pnl"] += p
-            tot["wins" if p > 0 else "losses"] += 1
+
+def _day(text):
+    try:
+        return date.fromisoformat(text or "")
+    except ValueError:
+        return None
+
+
+def _history_range(get, today):
+    """(range key, start, end) from ?range=week|15d|month|3m|year|custom (&from=&to=); the end is never after today."""
+    rng = get.get("range")
+    if rng not in HISTORY_RANGES and rng != "custom":
+        try:
+            rng = _OLD_DAYS.get(int(get.get("days") or 0), "year")
+        except ValueError:
+            rng = "year"
+    end = min(_day(get.get("to")) or today, today)
+    if rng == "custom":
+        start = _day(get.get("from")) or end - timedelta(days=29)
+        start, end = min(start, end), max(start, end)
+        start = max(start, end - timedelta(days=730))                # two years at most
+    else:
+        start = end - timedelta(days=HISTORY_RANGES[rng][1] - 1)
+    return rng, start, end
+
+
+def _history_csv(rows, start, end, source, category=""):
+    import csv
+    from django.http import HttpResponse
+
+    resp = HttpResponse(content_type="text/csv; charset=utf-8")
+    resp["Content-Disposition"] = f'attachment; filename="claude_orders_pnl_{start}_{end}_{source}{"_" + category if category else ""}.csv"'
+    resp.write("﻿")                                         # Excel reads the rupee sign as UTF-8
+    w = csv.writer(resp)
+    w.writerow(["Day", "List made", "Source", "Type", "Stock / option", "Name", "Side", "Conviction", "Stop %", "Target %",
+                "Status", "Qty", "Entry", "Exit", "Exit by", "Put in", "Realised P&L", "Realised %", "Charges", "Net P&L", "Net %"])
+    for t in rows:
+        w.writerow([t["day"].isoformat(), t["made"].strftime("%H:%M"), claude_pnl.SOURCES.get(t["source"], "Other"),
+                    "Option, 1 lot" if t.get("kind") == "option" else "Stock",
+                    t["symbol"], t["name"], t["side"], t["conviction"] or "", t["stop_pct"], t["target_pct"], t["status"],
+                    t["qty"] or "", t["entry"] or "", t["exit"] or "", t["how"] or "",
+                    *((t["invested"], t["gross"], t["gross_pct"], t["charges"], t["net"], t["net_pct"]) if t["status"] == "done"
+                      else ("",) * 6)])
+    return resp
+
+
+@require_GET
+@ensure_csrf_cookie
+def history(request):
+    """The P&L calendar of the Claude Orders recommendations (claude_pnl.py) and the saved lists of one day."""
+    from urllib.parse import urlencode
+
+    from . import claude_option_record, claude_options
+    from .agents import option_orders                            # not at the top: its views import this module
+    get, today = request.GET, svc.today_ist()
+    rng, start, end = _history_range(get, today)
+    source = get.get("source") if get.get("source") in claude_pnl.SOURCES else "all"
+    category = get.get("category") if get.get("category") in ("stocks", "options") else ""
+    rows = claude_pnl.trades(start, end, source, category=category)
+    if get.get("format") == "csv":
+        return _history_csv(rows, start, end, source, category)
+    summary = claude_pnl.summarise(rows)
+
+    lists_qs = ClaudeOrderList.objects.filter(session__gte=start, session__lte=end)
+    if category == "options":
+        lists_qs = lists_qs.filter(payload__category="options")    # (stock lists have no "category" key: picked below)
+    day = _day(get.get("day"))
+    if not day or not start <= day <= end:                       # the latest day with results, else the latest with orders
+        day = max((d for d, v in summary["days"].items() if v["trades"]), default=None) or max(summary["days"], default=None)
+        day = day or lists_qs.order_by("-session").values_list("session", flat=True).first()
 
     lists = []
-    for row in ClaudeOrderList.objects.filter(session__gte=since):
-        orders = []
-        for o in row.payload.get("orders") or []:
-            placed = by_rec.get(o.get("id"), {})
-            orders.append({**o, "trades": {a: placed[a] for a in angel.ACCOUNTS if a in placed}})
-        lists.append({"row": row, "orders": orders, "counts": row.payload.get("counts") or {},
-                      "checked": row.payload.get("checked"),
-                      "placed": sum(1 for o in orders if o["trades"])})
+    if day:
+        by_id = {t["id"]: t for t in rows if t["day"] == day}
+        scored = claude_record.load()
+        opt_scored = claude_option_record.load()
+        day_rows = [row for row in lists_qs.filter(session=day) if claude_pnl.wanted(row.payload, source)
+                    and not (category == "stocks" and row.payload.get("category") == "options")]
+        ids = [o.get("id") for row in day_rows if row.payload.get("category") == "options" for o in row.payload.get("orders") or []]
+        paper = {**option_orders.placed(ids), **claude_options.placed(ids)}     # each finds only its own trades' orders
+        for row in day_rows:
+            opt = row.payload.get("category") == "options"
+            orders = [{**o, "paper": paper.get(o.get("id")), "trade": by_id.get(o.get("id")),
+                       "replay": (opt_scored if opt else scored).get(o.get("id"))} for o in row.payload.get("orders") or []]
+            lists.append({"row": row, "orders": orders, "counts": row.payload.get("counts") or {},
+                          "checked": row.payload.get("checked"), "options": opt,
+                          "source": claude_pnl.SOURCES.get(claude_pnl.source_of(row.payload), "Other"),
+                          "placed": sum(1 for o in orders if o["paper"]) if opt else 0})
+
+    base = {"range": rng, "source": source, **({"category": category} if category else {})}
+    keep = {**base, **({"from": start.isoformat()} if rng == "custom" else {}), "to": end.isoformat()}
+    span = (end - start).days + 1
+
+    def link(**kw):
+        return "?" + urlencode({k: v for k, v in {**keep, **kw}.items() if v is not None})
+
+    prev_end, next_end = start - timedelta(days=1), min(end + timedelta(days=span), today)
+    custom = rng == "custom"
     return render(request, "paper_trading/claude_orders_history.html", {
-        "lists": lists, "trades": trades, "totals": totals, "days": days, "account": acc,
-        "accounts": angel.ACCOUNTS, "daily": sorted(daily.items(), reverse=True),
-        "day_choices": (1, 7, 30, 90, 365)})
+        "range": rng, "start": start, "end": end, "today": today, "source": source, "category": category,
+        "sources": claude_pnl.SOURCES, "source_page": claude_pnl.PAGES.get(source), "capital": claude_pnl.CAPITAL,
+        "ranges": [(k, label, "?" + urlencode({**base, "range": k}), k == rng) for k, (label, _) in HISTORY_RANGES.items()],
+        "prev_url": link(to=prev_end.isoformat(), **({"from": (start - timedelta(days=span)).isoformat()} if custom else {})),
+        "next_url": link(to=next_end.isoformat(), **({"from": (next_end - timedelta(days=span - 1)).isoformat()} if custom else {}))
+        if end < today else None,
+        "day_link": link(day=""), "csv_url": link(format="csv"), "keep": keep,
+        "category_links": [(c, label, link(category=c or None, day=day.isoformat() if day else None))
+                           for c, label in claude_pnl.CATEGORIES.items()],
+        "category_label": claude_pnl.CATEGORIES[category],
+        "summary": summary, "total": summary["total"], "calendar": claude_pnl.calendar(start, end, summary["days"], today, day),
+        "day": day, "day_summary": summary["days"].get(day) if day else None,
+        "day_trades": [t for t in rows if t["day"] == day] if day else [], "lists": lists,
+        "scoring": claude_record._running.locked()})
+
+
+@require_http_methods(["GET", "POST"])
+def history_score(request):
+    """Score now on the history page: POST replays the finished recommendations not scored yet (claude_record, in the
+    background); GET says whether that is still running."""
+    started = claude_record.start_update() if request.method == "POST" else False
+    return JsonResponse({"started": started, "running": claude_record._running.locked()})
 
 
 @require_GET

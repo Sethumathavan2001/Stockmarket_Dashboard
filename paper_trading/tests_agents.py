@@ -14,7 +14,7 @@ from django.urls import reverse
 from prediction.market_time import IST
 
 from . import services as svc
-from .agents import analysts, config, data, gates, learning, pipeline, risk
+from .agents import analysts, config, data, gates, learning, pipeline, risk, watch
 from .agents import claude as cl
 from .agents import indicators as ind
 from .agents import regime as rg
@@ -156,6 +156,15 @@ class GateTests(SimpleTestCase):
             self.assertTrue(any(word in x for x in r["issues"]), (word, r["issues"]))
         old = bundle(candles(lambda i: 100.0, last_day=date(2026, 12, 1)))
         self.assertIn("No 5-minute candles today.", gates.sanity(old, NOW)["issues"])
+
+    def test_liquidity_is_measured_in_rupees_not_shares(self):
+        c = config.cfg()
+        dear = bundle(candles(lambda i: 50000 + i), depth={"volume": 11000.0})            # Rs 55 crore in 11,000 shares
+        self.assertTrue(gates.sanity(dear, NOW, c)["allowed"])
+        cheap = bundle(candles(lambda i: 60 + 0.01 * i), depth={"volume": 200000.0})      # Rs 1.2 crore in 2,00,000 shares
+        self.assertIn("Low liquidity: Rs 1.2 crore traded today (200,000 shares), under the Rs 3 crore minimum.",
+                      gates.sanity(cheap, NOW, c)["issues"])
+        self.assertTrue(gates.sanity(cheap, NOW, {**c, "min_turnover_cr": 1.0})["allowed"])
 
 
 # ==========================================================================
@@ -426,7 +435,8 @@ class TempDirMixin:
     def temp_dirs(self):
         d = Path(tempfile.mkdtemp())
         for name in ("ORDERS_FILE", "RUNS_DIR", "LATEST_FILE", "EVENTS_FILE", "WEIGHTS_FILE", "SUGGESTIONS_FILE",
-                     "JOURNAL_DIR", "REVIEWS_DIR", "CACHE_DIR"):
+                     "JOURNAL_DIR", "REVIEWS_DIR", "CACHE_DIR", "OPTIONS_RUNS_DIR", "OPTIONS_LATEST_FILE",
+                     "OPTIONS_DECIDED_FILE"):
             p = mock.patch.object(config, name, d / name.lower().replace("_file", ".json").replace("_dir", ""))
             p.start()
             self.addCleanup(p.stop)
@@ -459,6 +469,46 @@ class LearningTests(TempDirMixin, SimpleTestCase):
         self.assertNotIn(("volume", "ALL"), acc)
         self.assertEqual((rev["daily_stats"]["trades"], rev["daily_stats"]["wins"], rev["daily_stats"]["avg_r"]), (1, 1, 2.0))
         self.assertIsNone(learning.review_day(date(2026, 1, 1)))
+
+    def test_missed_days_are_reviewed_when_the_server_next_runs(self):
+        mon, tue, wed = date(2026, 11, 30), date(2026, 12, 1), NOW.date()
+        for d in (mon, tue, wed):
+            learning.add_journal(d, [self.entry({"technical": "BEARISH"}, t=datetime.combine(d, time(11, 0), tzinfo=IST))])
+        self.assertEqual(learning.days_to_review(NOW), [mon, tue])                   # today isn't over at 11:00
+        evening = NOW.replace(hour=15, minute=40)
+        self.assertEqual(learning.days_to_review(evening), [mon, tue, wed])
+        has = {tue, wed}                                                             # Monday's candles can't be read
+
+        def bars(code, day):
+            start = datetime.combine(day, time(11, 5), tzinfo=IST)
+            return [(start + timedelta(minutes=5 * i), x, x, x, x) for i, x in enumerate([100.0, 99.0])] if day in has else []
+        review = learning.review_day
+        with mock.patch.object(pipeline, "_review_tried", {}), \
+             mock.patch.object(learning, "review_day", side_effect=lambda d: review(d, bars=bars)) as rv, \
+             mock.patch.object(learning, "reviewed", side_effect=lambda d: learning.load_review(d) is not None):
+            self.assertEqual(pipeline.maybe_review(evening), tue)                     # one day a round, Monday skipped
+            self.assertEqual(pipeline.maybe_review(evening), wed)
+            self.assertIsNone(pipeline.maybe_review(evening))
+            self.assertEqual(rv.call_count, 3)                                        # Monday isn't tried again at once
+            self.assertIsNone(learning.load_review(mon))                              # and no empty review was saved for it
+            has.add(mon)
+            self.assertEqual(pipeline.maybe_review(evening + timedelta(minutes=31)), mon)
+        self.assertEqual(learning.load_suggestions()["date"], wed.isoformat())        # suggested from all of them, as of today
+
+    def test_a_review_made_during_the_day_is_not_the_days_review(self):
+        day = NOW.date()
+        learning.add_journal(day, [self.entry({"technical": "BEARISH"})])
+        path = config.REVIEWS_DIR / f"{day.isoformat()}.json"
+        learning._write(path, {"made": NOW.replace(hour=13).isoformat()})
+        self.assertEqual(learning.days_to_review(NOW.replace(hour=16)), [day])
+        learning._write(path, {"made": NOW.replace(hour=15, minute=36).isoformat()})
+        self.assertEqual(learning.days_to_review(NOW.replace(hour=16)), [])
+        with mock.patch("paper_trading.claude_record.saved_candles", return_value=["kept"]), \
+             mock.patch("paper_trading.claude_record.day_candles", return_value=["not kept"]):
+            with mock.patch.object(learning, "closed", return_value=False):
+                self.assertEqual(learning._bars("AAA.NS", day), ["not kept"])         # half a day is never kept on disk
+            with mock.patch.object(learning, "closed", return_value=True):
+                self.assertEqual(learning._bars("AAA.NS", day), ["kept"])
 
     def test_suggestions_need_samples_move_at_most_0_1_and_wait_for_approval(self):
         rows = [{"agent": "technical", "regime": "TRENDING_DOWN", "signals": 10, "matches": 9},
@@ -497,6 +547,122 @@ class LearningTests(TempDirMixin, SimpleTestCase):
         self.assertEqual((e["summary"], e["invalidation"]), ("Bears win.", "A 15-minute close above 101."))
         self.assertIn("TRENDING_DOWN", e["tags"])
         self.assertEqual(e["order"], {"side": "SELL", "stop_pct": 1.0, "target_pct": 2.0, "qty": 10})
+
+
+class LiveListTests(TempDirMixin, SimpleTestCase):
+    """The stocks of a run come from all of the Live page's lists."""
+    def setUp(self):
+        self.temp_dirs()
+        five = mock.Mock()                                         # every stock has 5x margin, except NOMARGIN
+        five.filter.side_effect = lambda code__in: mock.Mock(
+            values_list=lambda *a, **k: [x for x in code__in if x != "NOMARGIN.NS"])
+        p = mock.patch("paper_trading.claude_board.five_x_stocks", return_value=five)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def day(self):
+        mover = lambda s, pct, cr="50 Cr": {"symbol": s, "net_price": pct, "ltp": 100.0, "turnover": cr}
+        active = lambda s, pct, price=100.0: {"symbol": s, "pChange": pct, "lastPrice": price, "value_cr": 500}
+        scan = lambda s, pct: {"nsecode": s, "scan-column-default-close": 500.0, "scan-column-default-percent-change": pct}
+        live = {"gainers": [mover("ROCKET", 12.0), mover("CLIMB", 3.9), mover("NOMARGIN", 3.8), mover("THIN", 3.7, "2 Cr"), mover("UP", 1.0)],
+                "loosers": [mover("CRASH", -9.0), mover("SLIP", -2.5)],
+                "most_active_value": [active("BIG", 5.2), active("HEAVY", 0.4), active("UP", 1.0)],
+                "most_active_volume": [active("PENNY", 1.0, 15.0), active("BUSY", -1.0)],
+                "pdh_data": [scan("BIG", 5.2), scan("BREAK", 2.0)], "pdl_data": [scan("DROP", -1.5)],
+                "open_intrest": [{"symbol": "BUILD", "avgInOI": 20, "underlyingValue": 250.0}]}
+        why = {"ROCKET": ["top gainer +12.00%"], "CRASH": ["top loser -9.00%"], "BIG": ["most active by value", "PDH scan"],
+               "HEAVY": ["most active by value"], "UP": ["most active by value"], "PENNY": ["most active by volume"],
+               "BUSY": ["most active by volume"], "BREAK": ["PDH scan"], "DROP": ["PDL scan"], "BUILD": ["open interest +20%"]}
+        return mock.Mock(live=live, codes=[f"{k}.NS" for k in why], why={f"{k}.NS": [f"Live: {x}" for x in v] for k, v in why.items()})
+
+    def test_every_list_gives_a_stock_and_the_far_gone_come_last(self):
+        day = self.day()
+        lists = data.live_lists(day)
+        got = {x["key"]: ([c.removesuffix(".NS") for c in x["codes"]], x["near"]) for x in lists}
+        self.assertEqual(got["pdh"], (["BREAK", "BIG"], 1))                      # BIG is on two lists, but +5.2%
+        self.assertEqual(got["value"], (["UP", "HEAVY", "BIG"], 2))              # UP is a top gainer too
+        self.assertEqual(got["volume"], (["BUSY"], 1))                           # PENNY is under Rs 50
+        self.assertEqual(got["gainers"], (["UP", "CLIMB", "ROCKET"], 2))         # CLIMB wasn't among Day's own movers
+        self.assertEqual(got["losers"], (["SLIP", "CRASH"], 1))
+        self.assertEqual((got["pdl"], got["oi"]), ((["DROP"], 1), (["BUILD"], 1)))
+        self.assertEqual(day.why["CLIMB.NS"], ["Live: top gainer +3.90%"])       # the Live Page Agent reads it
+        self.assertEqual([c.removesuffix(".NS") for c in data.rank(lists)],
+                         ["BREAK", "DROP", "BUILD", "UP", "BUSY", "CLIMB", "SLIP", "HEAVY", "BIG", "ROCKET", "CRASH"])
+        wide = data.live_lists(self.day(), {**config.cfg(), "chase_pct": 6.0})
+        self.assertEqual(wide[0]["codes"][0], "BIG.NS")
+
+    def test_empty_lists_are_passed_over(self):
+        day = mock.Mock(live={"pdh_data": []}, codes=["AAA.NS"], why={"AAA.NS": ["Live: below previous-day low & VWAP (PDL scan)"]})
+        lists = data.live_lists(day)
+        self.assertEqual([(x["key"], x["near"]) for x in lists if x["codes"]], [("pdl", 1)])
+        self.assertEqual(data.rank(lists), ["AAA.NS"])
+        self.assertEqual(data.rank([]), [])
+
+    def test_a_run_keeps_its_lists_and_every_pick_of_the_2_0_board(self):
+        lists = [{"key": "pdh", "name": "PDH", "codes": [f"P{i}.NS" for i in range(6)], "near": 6},
+                 {"key": "pdl", "name": "PDL", "codes": ["Q0.NS"], "near": 1}]
+        mk = {"events": [], "missing": [], "backdrop": {}}
+        rep = {"direction": "NEUTRAL", "score": 0, "confidence": 0}
+        with mock.patch("paper_trading.claude_debate.Day"), mock.patch.object(pipeline.data, "market", return_value=mk), \
+             mock.patch.object(pipeline.data, "live_lists", return_value=lists), \
+             mock.patch.object(pipeline.data, "depth_many", return_value={}), \
+             mock.patch.object(pipeline.data, "stock", side_effect=lambda d, code, *a: {"code": code, "why": [], "quote": {"ltp": 100.0}}), \
+             mock.patch.object(pipeline, "_analyse_stock", side_effect=lambda b, *a: {"code": b["code"], "why": b["why"], "debated": True}), \
+             mock.patch.object(pipeline.analysts, "macro", return_value=rep), \
+             mock.patch.object(pipeline.cp, "global_markets", return_value=rep), \
+             mock.patch.object(pipeline, "_board2_picks", return_value=["P3.NS", "P0.NS", "NEW.NS"]):
+            run = pipeline.analyse(count=3, now=NOW, stage=lambda t: None, indices=[])
+        self.assertEqual([s["code"] for s in run["stocks"]], ["P0.NS", "Q0.NS", "P1.NS", "P3.NS", "NEW.NS"])   # P3: lower on the list
+        self.assertEqual(run["live_lists"], [{"key": "pdh", "name": "PDH", "stocks": 6, "near": 6, "checked": ["P0.NS", "P1.NS", "P3.NS"]},
+                                             {"key": "pdl", "name": "PDL", "stocks": 1, "near": 1, "checked": ["Q0.NS"]}])
+
+
+class WatchTests(TempDirMixin, SimpleTestCase):
+    def setUp(self):
+        self.temp_dirs()
+
+    def stock(self, code, decision="NO_TRADE", confidence=40, side="BEAR", vetoed=None, plan=None, final="NO_TRADE"):
+        return {"code": code, "name": code, "kind": "stock", "price": 100.0, "debated": True, "plan": plan,
+                "judge": {"decision": decision, "confidence": confidence, "summary": f"{code} summary"},
+                "devil": {"stronger_side": side}, "weighted": {"direction": "BEARISH"},
+                "final": {"decision": final, "vetoed_by": vetoed, "reason": "why" if vetoed else None}}
+
+    def blocked(self, code, issues, direction="BEARISH", by="sanity"):
+        return {"code": code, "debated": False, "price": 100.0, "gates": {"sanity": {"issues": issues}},
+                "weighted": {"direction": direction}, "final": {"decision": "NO_TRADE", "vetoed_by": by, "reason": " ".join(issues)}}
+
+    def save(self, hour, stocks, status="decided", orders=0):
+        t = NOW.replace(hour=hour)
+        pipeline.save_run({"id": t.strftime("%Y%m%d-%H%M%S"), "started": t.isoformat(), "finished": t.isoformat(),
+                           "status": status, "orders": orders, "stocks": stocks})
+
+    def test_near_misses_of_a_run(self):
+        wall = {"valid": False, "entry": 99.8, "stop_loss": 101.0, "target_1": 99.0, "target_2": None}
+        far = {"valid": False, "entry": 99.8, "stop_loss": 101.0, "target_1": 97.4, "target_2": 96.2}   # past the day's range
+        low = ["Low liquidity: Rs 1.2 crore traded today (200,000 shares), under the Rs 3 crore minimum."]
+        self.save(10, [
+            self.stock("WALL.NS", "SELL", 61, vetoed="planner", plan=wall), self.stock("FAR.NS", "SELL", 64, vetoed="planner", plan=far),
+            self.stock("UNSURE.NS", "BUY", 52, "BULL", vetoed="judge"), self.stock("CLOSE.NS", confidence=55, side="BULL"),
+            self.stock("WEAK.NS", confidence=54), self.stock("NEITHER.NS", confidence=58, side="NEITHER"),
+            self.stock("DONE.NS", "SELL", 70, final="SELL"),
+            self.blocked("THIN.NS", low), self.blocked("FLAT.NS", low, "NEUTRAL"), self.blocked("STALE.NS", low + ["Stale data: x"]),
+            self.blocked("EARLY.NS", [], by="timing")])
+        w = watch.today(NOW)
+        self.assertEqual([(r["code"], r["side"], r["stopped_by"], r["level"]) for r in w["watch"]],
+                         [("FAR.NS", "SELL", "planner", None), ("WALL.NS", "SELL", "planner", 99.0),
+                          ("UNSURE.NS", "BUY", "judge", None), ("CLOSE.NS", "BUY", "judge", None), ("THIN.NS", "SELL", "sanity", None)])
+        self.assertEqual((w["runs"], w["orders"], w["last_orders"]), (1, 0, 0))
+        self.assertEqual((w["watch"][1]["price"], w["watch"][1]["stop"], w["watch"][3]["reason"]), (99.8, 101.0, "CLOSE.NS summary"))
+
+    def test_the_newest_decided_run_of_the_day_counts(self):
+        self.assertEqual(watch.today(NOW), {"date": "2026-12-02", "runs": 0, "last": None, "last_orders": 0, "orders": 0, "watch": []})
+        self.save(10, [self.stock("AAA.NS", confidence=58), self.stock("BBB.NS", confidence=57), self.stock("CCC.NS", confidence=56)])
+        self.save(11, [self.stock("AAA.NS", confidence=30), self.stock("BBB.NS", "SELL", 70, final="SELL")], orders=1)
+        self.save(12, [self.stock("CCC.NS", confidence=20)], status="analysed")            # not decided yet
+        w = watch.today(NOW)
+        self.assertEqual([r["code"] for r in w["watch"]], ["CCC.NS"])
+        self.assertEqual((w["runs"], w["orders"], w["last_orders"], w["last"]), (2, 1, 1, NOW.isoformat()))
+        self.assertEqual(watch.today(NOW + timedelta(days=1))["watch"], [])
 
 
 class EventTests(TempDirMixin, SimpleTestCase):
@@ -540,6 +706,27 @@ class PageTests(TempDirMixin, BaseCase):
         self.assertEqual(len(a["analysts"]), 16)
         self.assertEqual(sum(x["can_veto"] for x in a["registry"]), 4)
         self.assertEqual([x["id"] for x in a["registry"] if x["engine"] == "claude"], ["bull", "bear", "devil", "judge"])
+
+    def test_an_old_list_is_named_but_not_shown_as_todays(self):
+        run = {"id": "20261202-110000", "stocks": [{"debated": True}]}
+        orders = [{"company_code": "TST", "side": "SELL", "conviction": "Low", "stop_loss": 101.0, "target": 98.0,
+                   "reasons": [{"signal": "Judge", "detail": "SELL at 64%"}], "risk_qty": 5,
+                   "plan": {"target_2": None, "risk_reward": 2.0, "trailing_rule": "t", "invalidation": "i", "stop_basis": "b"}}]
+        now = datetime.now(IST).replace(microsecond=0)
+        self.assertEqual(pipeline._publish(run, orders, now)[:2], (1, []))
+        url = reverse("paper_trading:claude_orders_agents_state")
+        d = self.client.get(url).json()
+        self.assertEqual((d["is_today"], len(d["orders"]), d["earlier"]), (True, 1, None))
+        saved = json.loads(config.ORDERS_FILE.read_text(encoding="utf-8"))
+        saved["session"] = (now.date() - timedelta(days=4)).isoformat()
+        config.ORDERS_FILE.write_text(json.dumps(saved), encoding="utf-8")
+        d = self.client.get(url).json()
+        code = saved["orders"][0]["code"]
+        self.assertEqual((d["is_today"], d["orders"]), (False, []))
+        self.assertEqual(d["earlier"], {"session": saved["session"], "orders": [{"code": code, "side": "SELL"}]})
+        self.assertEqual((d["agents"]["today"]["runs"], d["agents"]["today"]["watch"]), (0, []))
+        self.assertContains(self.client.get(reverse("paper_trading:claude_orders_agents")), 'id="agWatch"')
+        self.assertNotContains(self.client.get(reverse("paper_trading:claude_orders")), 'id="agWatch"')
 
     def test_run_needs_a_key_for_the_claude_agents_and_validates_input(self):
         with mock.patch("paper_trading.agents.views.agent.has_credentials", return_value=False):
@@ -740,7 +927,7 @@ class IndexTests(SimpleTestCase):
                               contract_fn=lambda sym, side, spot: con, index_price=lambda st: 25000.0)
         rec = out["index_recs"][0]
         self.assertEqual((rec["side"], rec["view"], rec["lots"], rec["stop"]), ("SELL", "down", 1, 25100.04))
-        self.assertEqual((rec["contract"]["option_type"], rec["options_url"]), ("PE", "/options/?symbol=NIFTY"))
+        self.assertEqual((rec["contract"]["option_type"], rec["options_url"]), ("PE", "/options/?symbol=NIFTY&product=MIS"))
         self.assertEqual((out["would_order"], out["stocks"][0]["final"]["decision"]), (0, "SELL"))      # not on the stock list
         e = learning.journal_entry(out, out["stocks"][0])
         self.assertEqual(e["order"], {"side": "SELL", "stop_pct": rec["stop_pct"], "target_pct": rec["target_pct"], "qty": 1})

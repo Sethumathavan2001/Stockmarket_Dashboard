@@ -15,13 +15,19 @@ Hybrid: sixteen agents are Python code (always on, free, tested); four are Claud
   Learning           Trade Journal, Performance Reviewer, Weight Optimizer             learning.py
 
 A run (pipeline.py):
-  1. analyse()   - code: candidates from the Live page, the data (data.py), the gates, the regime, the seven analysts
+  1. analyse()   - code: candidates from the Live page's lists in turn (PDH, PDL, OI, most active by value and by volume,
+                   top gainers, top losers), the data (data.py), the gates, the regime, the seven analysts
                    and their weighted score.  Stocks a gatekeeper vetoes are not debated.
   2. the Claude agents argue and decide - from the page (needs ANTHROPIC_API_KEY) or from Claude Code
      (/agent-orders, which runs `python manage.py agent_orders ...`).
   3. finish()    - code: the Judge's BUY / SELL go through the planner, the risk manager and the exposure check;
                    approved orders are published to claude_orders_agents.json (and the Claude Orders history), and
-                   every debated stock gets a journal entry.
+                   every debated stock gets a journal entry.  The ideas that came close are the page's Watch list
+                   (watch.py): the side, the level in the way and which agent stopped each.
   After the close the reviewer scores the day's journal and the optimizer suggests new analyst weights - shown on the
-  page for approval, never applied by themselves.
+  page for approval, never applied by themselves.  A day the server was off for is reviewed the next time it runs.
+
+NIFTY options (option_orders.py): the same process on NIFTY only, ending in two option trades for the Judge's view -
+option buying and option selling - on the Options tab of every Claude Orders page. Its runs are kept apart from the
+stock runs; from Claude Code it is /option-orders (`python manage.py agent_orders ... --options`).
 """

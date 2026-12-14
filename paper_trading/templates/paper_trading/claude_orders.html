@@ -185,6 +185,8 @@
     <span class="live-pill" id="livePill">—</span>
   </div>
 
+{% include "paper_trading/_options_tab.html" %}
+<div id="stocksPane" data-pane="stocks" role="tabpanel" aria-labelledby="otabStocks">
   <div class="bar">
     <div class="meta" id="meta"></div>
     <div class="ctrl">
@@ -196,7 +198,7 @@
       <button class="btn ghost" id="connectBtn" type="button" title="Check each account's connection and public IP, then log in to Angel One again">Connect IP</button>
       <button class="btn ghost" id="totpBtn" type="button" title="Show Vivek's and Sethu's current Angel One 6-digit TOTP codes (click a code to copy it)">6-digit code</button>
       <a class="btn ghost" href="{% url 'paper_trading:page2' %}">Open Paper Trading 2 →</a>
-      <a class="btn ghost" href="{% url 'paper_trading:claude_orders_history' %}" title="Every order list made, and every Vivek / Sethu trade">History →</a>
+      <a class="btn ghost" href="{% url 'paper_trading:claude_orders_history' %}" title="Profit and loss calendar of every order list, by source">History →</a>
     </div>
   </div>
 {% if chat %}
@@ -267,8 +269,22 @@
       each asks you to confirm. These are research picks with modest odds (51-57% in your own tests), not investment advice.
     </div>
   </div>
+{% if agents %}
+  <div class="card" id="agWatchCard">
+    <div class="card-head"><span class="card-title">Watch list · today's near misses</span><span class="co" id="agWatchInfo"></span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Stock</th><th>Side</th><th class="num">Price then</th><th>Level in the way</th><th class="num">Stop</th>
+        <th class="num">Judge</th><th>Stopped by</th><th>Why</th></tr></thead>
+      <tbody id="agWatch"></tbody>
+    </table></div>
+    <div class="note"><b>These are not recommendations</b> and can't be placed from here: each came close to an order today and was stopped
+      for the reason shown. The newest run of today that looked at a stock counts. A level that breaks is a reason to run the agents on
+      that stock again, not to buy or sell it by itself.</div>
+  </div>
+{% endif %}
 </div>
-{% if v2 %}<div class="wrap" style="padding-top:0">
+</div>
+{% if v2 %}<div class="wrap" style="padding-top:0" data-pane="stocks">
   <div class="card" id="learnCard" hidden>
     <div class="card-head"><span class="card-title">Learning from history · which stocks paid bought, which paid shorted</span><span class="co" id="learnSpan"></span></div>
     <div id="learnTest"></div>
@@ -364,9 +380,20 @@ const ACCOUNTS = () => [{ key: 'paper', name: 'Paper Trading 2', real: false },
   ...(ST.accounts || []).map((a) => ({ key: a.key, name: a.name, real: true, missing: a.missing }))];
 
 /* ---------------- header: meta, wallets, refresh ---------------- */
+const dayName = (iso) => new Date(iso + 'T00:00:00+05:30').toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' });
+// Claude Agent Orders without a list of today: say so, and what today's runs did - the old list is only named
+function agentsToday() {
+  const T = (ST.agents || {}).today || {}, E = ST.earlier, near = (T.watch || []).length;
+  const did = T.runs ? `The agents decided ${T.runs} time${T.runs > 1 ? 's' : ''} today, last at ${hm(T.last)}, and no stock passed every check.`
+      + (near ? ` ${near} came close - see the Watch list below.` : '')
+    : 'The agents have not decided anything today. Run them above (or /agent-orders in Claude Code).';
+  const old = E ? ` The last list was ${dayName(E.session)}: ${E.orders.map((o) => `${o.side} ${o.code.replace('.NS', '')}`).join(', ')} (in History).` : '';
+  return { did, old };
+}
 function renderMeta() {
-  const g = ST.generated ? new Date(ST.generated) : null;
-  $('meta').innerHTML = g
+  const g = ST.generated ? new Date(ST.generated) : null, none = IS_AGENTS && !ST.is_today;
+  if (none) { const t = agentsToday(); $('meta').innerHTML = `<b>No stock orders today</b><br>${esc(t.old.trim())}`; }
+  else $('meta').innerHTML = g
     ? `<b>${ST.orders.length} orders</b> from the ${esc(ST.source || 'signal board')}${ST.checked ? ` (${ST.checked} stocks checked${ST.seconds != null ? ` in ${ST.seconds} s` : ''})` : ''}, made ${g.toLocaleString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' })} IST.<br>${esc(ST.method || '')}`
     : (IS_CHAT ? 'No orders yet. Ask Claude in the chat above to build a list.'
       : IS_AGENTS ? 'No orders yet. Run the agents above (or /agent-orders in Claude Code) to build a list.'
@@ -374,7 +401,10 @@ function renderMeta() {
   $('livePill').textContent = ST.live_trading ? 'Real Angel One orders: ON' : 'Real Angel One orders: OFF';
   $('livePill').className = 'live-pill' + (ST.live_trading ? ' on' : '');
   $('livePill').title = ST.live_trading ? `Real orders are enabled (${ST.max_order_value == null ? 'no order value limit' : 'max ₹' + nf.format(ST.max_order_value) + ' per order'})` : 'Set ANGEL_LIVE_TRADING=1 in .env and restart the server to allow real orders';
-  if (ST.generated && !ST.is_today) notice(`These recommendations are from ${ST.session}. Only today's recommendations can be placed - ${AGAIN}.`, 'warn');
+  const T = IS_AGENTS ? (ST.agents || {}).today || {} : {};
+  if (none) notice(agentsToday().did);
+  else if (IS_AGENTS && T.last && !T.last_orders && new Date(T.last) > g) notice(`The last run (${hm(T.last)}) found no order. The list below is from ${hm(ST.generated)} - check the prices before placing.`, 'warn');
+  else if (ST.generated && !ST.is_today) notice(`These recommendations are from ${ST.session}. Only today's recommendations can be placed - ${AGAIN}.`, 'warn');
   else if (ST.generated && !ST.orders.length) notice(IS_CHAT || IS_AGENTS ? 'The list is empty.' : 'No stock has enough agreeing signals right now - nothing to buy or sell. Try Refresh orders again later.');
   else notice('');
   renderWallets();
@@ -756,7 +786,7 @@ function render() {
   // Place SELL rows first, then Place BUY; within each, the best track record first (profit minus loss, then profit)
   const side = (o) => o.side === 'SELL' ? 0 : 1;
   const ordered = [...list].sort((a, b) => { const [x, y] = [rank(a), rank(b)]; return (side(a) - side(b)) || (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); });
-  $('rows').innerHTML = ordered.map(rowsFor).join('') || '<tr><td colspan="10" class="empty">No recommendations yet.</td></tr>';
+  $('rows').innerHTML = ordered.map(rowsFor).join('') || `<tr><td colspan="10" class="empty">${IS_AGENTS ? 'No stock orders today.' : 'No recommendations yet.'}</td></tr>`;
 }
 $('rows').addEventListener('focusout', () => setTimeout(() => { if (pendingRender) render(); }, 0));
 

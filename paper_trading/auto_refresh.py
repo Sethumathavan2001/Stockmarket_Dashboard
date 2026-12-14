@@ -9,6 +9,8 @@ saved to the Claude Orders history (ClaudeOrderList), so every half-hourly list 
   running), then skipped.
 - A slot is skipped for a board that already has a list made at or after the slot time (a manual refresh, or another
   server process got there first) - so a restart never makes a second list for the same half hour.
+- After 15:30 on a market day, the day's orders are scored once (claude_record.update: the stocks, and the option
+  orders while their contracts are still in Angel One's instrument list), so the history's calendar has the day.
 - Started from apps.py in runserver's serving process only; off with CLAUDE_AUTO_REFRESH_ENABLED = False.
 """
 import logging
@@ -85,13 +87,32 @@ def run_slot(at):
 
 
 def _review(now):
-    """After the close, once a day: Claude Agent Orders' end-of-day review and weight suggestions."""
+    """Claude Agent Orders' end-of-day review and weight suggestions: today's after the close, and any missed day's."""
     try:
         from .agents import pipeline
-        if pipeline.maybe_review(now):
-            log.info("Claude Agent Orders: end-of-day review done")
+        day = pipeline.maybe_review(now)
+        if day:
+            log.info("Claude Agent Orders: end-of-day review of %s done", day)
     except Exception:
         log.exception("Claude Agent Orders: end-of-day review failed")
+
+
+_scored = {"day": None}
+
+
+def _score_after_close(now):
+    """Score the day's Claude Orders once after 15:30 (in the background); again on the next round if a scoring was
+    already running."""
+    from . import claude_record
+
+    if now.weekday() >= 5 or now.time() < claude_record.DAY_OVER or _scored["day"] == now.date():
+        return
+    try:
+        if claude_record.start_update():
+            _scored["day"] = now.date()
+            log.info("Claude Orders: scoring %s after the close", now.date())
+    except Exception:
+        log.exception("Claude Orders: scoring after the close failed")
 
 
 def _loop():
@@ -106,6 +127,7 @@ def _loop():
                 run_slot(at)
             done = {d for d in done if d.date() == now.date()}
             _review(now)
+            _score_after_close(now)
         except Exception:
             log.exception("Claude Orders auto refresh round failed")
         finally:

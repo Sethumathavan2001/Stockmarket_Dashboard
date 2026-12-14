@@ -494,22 +494,77 @@ def track_record(code):
 
 
 # ---------------------------------------------------------------- the run's reads
-LIVE_TAGS =(("PDH scan", 3), ("PDL scan", 3), ("open interest", 2), ("most active by value", 2),
-             ("most active by volume", 1), ("top gainer", 1), ("top loser", 1))
+# the Live page's lists the stocks are picked from: key, name, its tag in Day.why, what being on it counts
+LIVE_LISTS = (("pdh", "PDH", "PDH scan", 3), ("pdl", "PDL", "PDL scan", 3), ("oi", "OI", "open interest", 2),
+              ("value", "Most active by value", "most active by value", 2),
+              ("volume", "Most active by volume", "most active by volume", 1),
+              ("gainers", "Top gainers", "top gainer", 1), ("losers", "Top losers", "top loser", 1))
 
 
-def rank(day):
-    """The Live page's stocks, most promising first: previous-day breakouts / breakdowns, open-interest spurts and the
-    most traded rank highest; a stock already 4%+ from its previous close ranks low (that move has happened)."""
-    scored = []
-    for i, code in enumerate(day.codes):
-        why = " ".join(day.why.get(code, []))
-        s = sum(w for tag, w in LIVE_TAGS if tag in why)
-        m = re.search(r"top (?:gainer|loser) ([+-]?\d+(?:\.\d+)?)%", why)
-        if m and abs(float(m.group(1))) >= 4:
-            s -= 4
-        scored.append((-s, i, code))
-    return [c for _, _, c in sorted(scored)]
+def live_quotes(live):
+    """{code: (price, % from the previous close)} as the Live page's lists give them (open interest has no %)."""
+    scan = ("nsecode", "scan-column-default-close", "scan-column-default-percent-change")
+    out = {}
+    for key, (sym, price, pct) in (("gainers", ("symbol", "ltp", "net_price")), ("loosers", ("symbol", "ltp", "net_price")),
+                                   ("most_active_value", ("symbol", "lastPrice", "pChange")),
+                                   ("most_active_volume", ("symbol", "lastPrice", "pChange")),
+                                   ("pdh_data", scan), ("pdl_data", scan), ("open_intrest", ("symbol", "underlyingValue", None))):
+        for r in live.get(key) or []:
+            if r.get(sym):
+                out.setdefault(f"{r[sym]}.NS", (r.get(price), r.get(pct) if pct else None))
+    return out
+
+
+def _tag_movers(day, c):
+    """Day tags only the 12 biggest gainers and losers, on a strong day all of them far gone already: tag the 12 biggest
+    still under chase_pct too."""
+    from paper_trading import claude_board as board
+
+    for key, word, sign in (("gainers", "top gainer", 1), ("loosers", "top loser", -1)):
+        rows = [r for r in day.live.get(key) or [] if 0 < sign * (r.get("net_price") or 0) < c["chase_pct"]
+                and board.turnover_lakh(r.get("turnover")) >= board.TURNOVER_MIN]
+        known = set(board.five_x_stocks().filter(code__in=[f"{r['symbol']}.NS" for r in rows]).values_list("code", flat=True))
+        rows = [r for r in sorted(rows, key=lambda r: -sign * r["net_price"]) if f"{r['symbol']}.NS" in known]
+        for r in rows[:board.TOP_MOVERS]:
+            code = f"{r['symbol']}.NS"
+            if code not in day.codes:
+                day.codes.append(code)
+            why = day.why.setdefault(code, [])
+            if not any(word in w for w in why):
+                why.append(f"Live: {word} {r['net_price']:+.2f}%")
+
+
+def live_lists(day, c=None):
+    """The Live page's seven lists: [{"key", "name", "codes", "near"}]. codes: its stocks with 5x margin over min_price,
+    the ones on several lists first; the first `near` of them are still under chase_pct from the previous close."""
+    c = c or config.cfg()
+    _tag_movers(day, c)
+    quotes = live_quotes(day.live)
+    far = lambda code: abs(quotes.get(code, (None, None))[1] or 0) >= c["chase_pct"]
+    cheap = lambda code: 0 < (quotes.get(code, (None, None))[0] or 0) < c["min_price"]
+    tags = {code: " ".join(day.why.get(code, [])) for code in day.codes if not cheap(code)}
+    count = {code: sum(w for _, _, tag, w in LIVE_LISTS if tag in text) for code, text in tags.items()}
+    out = []
+    for key, name, tag, _ in LIVE_LISTS:
+        codes = sorted((x for x in tags if tag in tags[x]), key=lambda x: (far(x), -count[x]))     # ties: the page's order
+        out.append({"key": key, "name": name, "codes": codes, "near": sum(not far(x) for x in codes)})
+    return out
+
+
+def rank(lists):
+    """The stocks to check, best first: the lists take turns, each giving its best stock not taken yet, so that every
+    list is used. Stocks already chase_pct or more from their previous close come after all the others (that move has
+    happened)."""
+    out = []
+    for part in (lambda x: x["codes"][:x["near"]], lambda x: x["codes"][x["near"]:]):
+        queues = [list(part(x)) for x in lists]
+        while any(queues):
+            for q in queues:
+                while q and q[0] in out:
+                    q.pop(0)
+                if q:
+                    out.append(q.pop(0))
+    return out
 
 
 def market(day, now):

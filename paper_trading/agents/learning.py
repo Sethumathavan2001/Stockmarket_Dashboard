@@ -13,7 +13,7 @@ import json
 import logging
 import threading
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 from prediction.market_time import IST
 
@@ -21,6 +21,7 @@ from . import config
 
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
+REVIEW_AFTER = time(15, 35)                           # the day's last candles are in
 
 
 def _read(path, default):
@@ -77,6 +78,9 @@ def journal_entry(run, stock):
     if not order and stock.get("index_rec"):                  # an index idea is replayed on the index level
         r = stock["index_rec"]
         order = {"stop_pct": r["stop_pct"], "target_pct": r["target_pct"], "risk_qty": r["lots"]}
+    if not order and stock.get("option_rec") and decision in ("BUY", "SELL"):     # a NIFTY options view, the same way
+        r = stock["option_rec"]
+        order = {"stop_pct": r["stop_pct"], "target_pct": r["target_pct"], "risk_qty": r.get("lots")}
     summary = judge.get("summary") or final.get("reason") or ""
     if final.get("vetoed_by"):
         summary = f"{summary} Vetoed by {config.NAMES.get(final['vetoed_by'], final['vetoed_by'])}: {final.get('reason')}".strip()
@@ -88,7 +92,8 @@ def journal_entry(run, stock):
                         f"{'BULLISH' if (w.get('score') or 0) < 0 else 'BEARISH'} would have made it a trade.")
     tags = [t for t in (reg, decision, stock.get("sector"), final.get("vetoed_by") and f"veto:{final['vetoed_by']}",
                         f"judge:{judge.get('decision')}" if judge else None,
-                        (stock.get("weighted") or {}).get("direction")) if t]
+                        (stock.get("weighted") or {}).get("direction"),
+                        "options" if run.get("mode") == "options" else None) if t]
     return {
         "run_id": run["id"], "time": run["started"], "code": stock["code"], "name": stock.get("name"),
         "sector": stock.get("sector"), "price": stock.get("price"), "regime": reg,
@@ -124,8 +129,28 @@ def add_journal(day, entries):
 
 
 # ---------------------------------------------------------------- Performance Reviewer (end of day)
+def closed(day, at=None):
+    """True when `at` (default now) is after the day's session and its last candles."""
+    return (at or datetime.now(IST)) >= datetime.combine(day, REVIEW_AFTER, tzinfo=IST)
+
+
+def reviewed(day):
+    """True when the day has a review made after its close (one made during the day covers only a part of it)."""
+    made = (load_review(day) or {}).get("made")
+    return bool(made) and closed(day, datetime.fromisoformat(made))
+
+
+def days_to_review(now=None, c=None):
+    """The finished days with journal entries and no review yet, oldest first - also the ones the server was off for."""
+    now, c = now or datetime.now(IST), c or config.cfg()
+    files = sorted(config.JOURNAL_DIR.glob("*.json")) if config.JOURNAL_DIR.exists() else []
+    days = [date.fromisoformat(f.stem) for f in files[-c["review_days"]:]]
+    return [d for d in days if closed(d, now) and not reviewed(d) and load_journal(d)]
+
+
 def _bars(code, day):
-    """[(start IST, o, h, l, c)] of one day: Angel One's candles for a stock (kept on disk), the index's for an index."""
+    """[(start IST, o, h, l, c)] of one day: Angel One's candles for a stock (kept on disk once the day is over), the
+    index's for an index."""
     if code.endswith(".IDX"):
         from prediction import indices
         a = indices.find(code)
@@ -136,11 +161,13 @@ def _bars(code, day):
         return [(t.to_pydatetime(), float(o), float(h), float(lo), float(c))
                 for t, o, h, lo, c in zip(df["timestamp"], df["open"], df["high"], df["low"], df["close"])]
     from paper_trading import claude_record
+    if not closed(day):                                       # a review during the day: don't keep half a day's candles
+        return claude_record.day_candles(code, day)
     return claude_record.saved_candles(code, day)
 
 
 def review_day(day, bars=_bars):
-    """Score the day's journal on its candles. Returns the review (also saved), or None without entries."""
+    """Score the day's journal on its candles. Returns the review (also saved), or None without entries or candles."""
     from paper_trading import claude_record
 
     entries = load_journal(day)
@@ -171,6 +198,8 @@ def review_day(day, bars=_bars):
     with _lock:
         _write(journal_path(day), entries)
     scored = [e for e in entries if e.get("outcome")]
+    if not scored:                                            # no candles could be read: not reviewed, tried again later
+        return None
     trades = [e for e in scored if e["outcome"].get("trade")]
     rs = [e["outcome"]["trade"]["r"] for e in trades if e["outcome"]["trade"].get("r") is not None]
     wins = sum(1 for e in trades if e["outcome"]["trade"]["result"] == "profit")

@@ -1,5 +1,6 @@
 """
-Replay every finished Claude Orders recommendation on its day's 5-minute candles (paper_trading/claude_record.py).
+Replay every finished Claude Orders recommendation on its day's 5-minute candles (paper_trading/claude_record.py),
+and every option order on its contract's 1-minute candles (paper_trading/claude_option_record.py).
 
   python manage.py score_claude_orders
 
@@ -19,4 +20,6 @@ class Command(BaseCommand):
         profit = sum(r["profit"] for r in records.values())
         loss = sum(r["loss"] for r in records.values())
         self.stdout.write(f"Scored now: {done['scored']} | left for later (Angel One busy): {done['kept_for_later']} | "
-                          f"stocks with a record: {len(records)} | profit: {profit} | loss: {loss}")
+                          f"stocks with a record: {len(records)} | profit: {profit} | loss: {loss} | "
+                          f"option orders replayed: {done.get('options_scored', 0)} | "
+                          f"left for later: {done.get('options_kept_for_later', 0)}")

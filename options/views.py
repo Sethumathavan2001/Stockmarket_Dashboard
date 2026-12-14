@@ -1,6 +1,7 @@
 """
 Option Trading page and API.  Every API call takes mode=live (default) or mode=replay (query string for GET,
-body for POST): replay uses the separate replay wallet and prices on its replay clock.
+body for POST): live orders use Paper Trading 2's wallet and show there too; replay uses the separate replay wallet
+and prices on its replay clock.
 
   GET  /options/                                   the page (?symbol=NIFTY&mode=replay)
   GET  /api/options/underlyings/                   F&O underlyings with lot sizes (replay: on the replay date)
@@ -13,7 +14,7 @@ body for POST): replay uses the separate replay wallet and prices on its replay 
   POST /api/options/order/<id>/cancel/
   POST /api/options/position/<id>/exit/
   POST /api/options/position/<id>/levels/          {stop_loss, target}  (on the premium; empty clears)
-  POST /api/options/funds/                         {amount}
+  POST /api/options/funds/                         {amount}  (live: into Paper Trading 2's wallet)
   POST /api/options/replay/start/                  {date}  start replaying a past trading day at 09:15
   POST /api/options/replay/advance/                {to: 5 | 15 | 60 | close | next_day}
   POST /api/options/replay/reset/                  empty the replay account (wallet back to the start)
@@ -82,6 +83,7 @@ def page(request):
     return render(request, "options/options.html", {"initial": {
         "symbol": _symbol(request.GET.get("symbol") or "NIFTY"),
         "mode": "replay" if request.GET.get("mode") == "replay" else "live",
+        "product": svc.MIS if request.GET.get("product") == svc.MIS else svc.NRML,      # MIS: opened from a recommendation
         "first_day": hist.FIRST_DAY.isoformat()}})
 
 
@@ -222,7 +224,7 @@ def funds(request):
         a = svc.add_funds(acct, b.get("amount"))
     except svc.TradeError as exc:
         return _err(str(exc))
-    return JsonResponse({"ok": True, "balance": float(a.balance)})
+    return JsonResponse({"ok": True, "balance": float(svc.cash(a))})
 
 
 # ---------------------------------------------------------------- replay clock

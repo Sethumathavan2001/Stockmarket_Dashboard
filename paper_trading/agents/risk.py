@@ -111,7 +111,8 @@ def _price(code):
 
 
 def account_state(book=None, price=_price):
-    """Capital, today's P&L and the open intraday positions of the Claude Orders paper account (book 2)."""
+    """Capital, today's P&L and the open intraday stock positions of the Claude Orders paper account (book 2). The option
+    orders use the same wallet, so their money and their P&L today (after charges) are in the capital and the P&L."""
     from django.db.models import Sum
 
     from paper_trading import claude_orders
@@ -119,12 +120,19 @@ def account_state(book=None, price=_price):
     from paper_trading.models import PaperOrder, PaperPosition
 
     acc = svc.get_account(book or claude_orders.BOOK)
+    opt, opt_realized, opt_unreal = svc.options_of(acc), 0.0, 0.0
+    if opt:
+        from options import services as osvc
+
+        f = osvc.snapshot(opt)["funds"]                         # may settle expired contracts: the wallet is read after it
+        opt_realized, opt_unreal = f["realized_today"] - f["charges_today"], f["unrealized"]
+        acc.refresh_from_db()
     opened = list(PaperPosition.objects.filter(account=acc).exclude(quantity=0).select_related("company"))
-    capital = float(acc.balance) + sum(float(p.cost_basis) for p in opened)
+    capital = float(svc.capital(acc))
     start, end = svc._day_bounds_db(svc.today_ist())
     realized = float(PaperOrder.objects.filter(account=acc, created_at__gte=start, created_at__lt=end)
-                     .aggregate(s=Sum("realized_pnl"))["s"] or 0)
-    positions, unreal = [], 0.0
+                     .aggregate(s=Sum("realized_pnl"))["s"] or 0) + opt_realized
+    positions, unreal = [], opt_unreal
     for p in opened:
         if p.mode != svc.LIVE or p.product != svc.INTRADAY:
             continue

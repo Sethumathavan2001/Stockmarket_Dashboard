@@ -16,6 +16,7 @@ import logging
 import threading
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote as _q
 
 from django.conf import settings
 from django.core.cache import cache
@@ -133,7 +134,7 @@ def expiries(symbol):
     key = f"opt:exp:{symbol}"
     hit = cache.get(key)
     if hit is None:
-        d = _nse(f"/api/option-chain-contract-info?symbol={symbol}")
+        d = _nse(f"/api/option-chain-contract-info?symbol={_q(symbol, safe='')}")            # M&M, BAJAJ-AUTO
         hit = sorted(datetime.strptime(x, "%d-%b-%Y").date() for x in d.get("expiryDates", []))
         cache.set(key, hit, EXPIRY_SECONDS)
     now = datetime.now(IST)
@@ -152,7 +153,7 @@ def _side(x):
 
 def _download_chain(symbol, expiry):
     kind = "Indices" if is_index(symbol) else "Equity"
-    d = _nse(f"/api/option-chain-v3?type={kind}&symbol={symbol}&expiry={expiry.strftime('%d-%b-%Y')}")
+    d = _nse(f"/api/option-chain-v3?type={kind}&symbol={_q(symbol, safe='')}&expiry={expiry.strftime('%d-%b-%Y')}")
     rec = d.get("records") or {}
     rows = []
     for r in rec.get("data", []):

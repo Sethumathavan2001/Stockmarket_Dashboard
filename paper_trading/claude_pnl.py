@@ -1,0 +1,295 @@
+"""
+Profit and loss of the Claude Orders recommendations, for the calendar on /claude-orders/history/.
+
+Every stock recommendation in a saved list (ClaudeOrderList) is taken as claude_record replays it: entry at the open of
+the first 5-minute candle after its list, out at its stop loss, its target or 15:20.  Each counts as Rs 1,00,000 of
+stock (the quantity rounded down) and pays Angel One's intraday charges (charges.py).  Percentages are of the money
+put in (quantity x entry, just under Rs 1,00,000 an order): gross_pct before charges, net_pct after.  A stock recommended on the same
+side in several lists of one source on one day counts once, from its first list - the later lists repeat it.
+
+Option orders (lists with payload["category"] == "options": each page's stocks as option trades, and the option agents'
+NIFTY trades) are replayed by claude_option_record on their contract's 1-minute candles, one lot each, with the options
+charges of Paper Trading 2 (options/services.charges).  Money put in: the premium paid (lot x entry), or the margin of a
+written option.  A stock's option trade repeated in later lists of one source on one day counts once, like the stock; a
+NIFTY trade, its contract and side.  NIFTY samples (shown when the agents recommend nothing) are not counted.
+
+  SOURCES          the select on the page - all, claude, claude2, agent, agent2
+  CATEGORIES       stocks and options (""), stocks, options
+  source_of()      which of them a saved list belongs to ("other" for Claude chat: in All only)
+  trades()         [trade] of one source and category in a date range, scored or pending
+  summarise()      totals, days, months, stocks and sources of those trades
+  calendar()       one column per month, a row per week, a dot per weekday
+"""
+import calendar as _cal
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+
+from prediction.market_time import IST
+
+from . import charges as fees
+from . import claude_record
+
+CAPITAL = 100000                       # rupees of stock per recommendation
+BROKER = "angelone"
+
+SOURCES = {"all": "All", "claude": "Claude Order", "claude2": "Claude Order 2.0", "agent": "Agent", "agent2": "Agent2"}
+CATEGORIES = {"": "Stocks and options", "stocks": "Stocks", "options": "Options"}
+PAGES = {"claude": "Claude Orders · the signal board", "claude2": "Claude Orders 2.0", "agent": "Claude Debate Orders · Bull vs Bear vs Judge",
+         "agent2": "Claude Agent Orders · twenty agents", "other": "Claude Chat Orders and samples"}
+_BY_NAME = {"Signal board": "claude", "Signal board 2.0": "claude2", "Bull vs Bear debate (Judge agent)": "agent",
+            "Claude Agent Orders": "agent2", "Claude Agent Option Orders": "agent2"}
+
+
+def _key(name):
+    name = name or ""
+    if name in _BY_NAME:
+        return _BY_NAME[name]
+    if name.startswith("Nifty 50 screen"):
+        return "claude"
+    if name.startswith("Claude Orders 2.0"):
+        return "claude2"
+    return "other"
+
+
+def source_of(payload):
+    """claude / claude2 / agent / agent2 / other.  An option list belongs to the page whose stocks it prices."""
+    if payload.get("category") == "options" and payload.get("for"):
+        return _key(payload["for"])
+    return _key(payload.get("source"))
+
+
+def wanted(payload, source):
+    return source == "all" or source_of(payload) == source
+
+
+# ---------------------------------------------------------------- one trade
+def _money(side, qty, entry, exit_price):
+    """(gross P&L, charges) of qty shares in and out, Angel One intraday."""
+    gross = (exit_price - entry) * qty * (1 if side == "BUY" else -1)
+    buy, sell = (entry, exit_price) if side == "BUY" else (exit_price, entry)
+    buy_v, sell_v = Decimal(str(round(buy * qty, 2))), Decimal(str(round(sell * qty, 2)))
+    c = fees.trade_charges(BROKER, "INTRADAY", buy_v, sell_v, [(buy_v, 1), (sell_v, 1)])
+    return round(gross, 2), float(c["total"])
+
+
+def _trade(row, rec, made, source, scored, now):
+    t = {"id": rec["id"], "day": row.session, "made": made, "source": source, "kind": "stock", "code": rec["code"],
+         "symbol": rec["code"].removesuffix(".NS"), "name": rec.get("name") or "", "side": rec["side"],
+         "conviction": rec.get("conviction"), "stop_pct": rec.get("stop_pct"), "target_pct": rec.get("target_pct"),
+         "status": "pending", "entry": None, "exit": None, "how": None, "qty": 0, "invested": 0.0, "gross": 0.0, "charges": 0.0,
+         "net": 0.0, "gross_pct": None, "net_pct": None}
+    result = scored.get(rec["id"])
+    if result is None and rec["id"] in scored:
+        t["status"] = "no data"                                  # scored, but Angel One had no candles to replay
+    elif result:
+        qty = int(CAPITAL // result["entry"]) if result["entry"] else 0
+        if qty:
+            gross, cost = _money(rec["side"], qty, result["entry"], result["exit"])
+            t.update(status="done", entry=result["entry"], exit=result["exit"], how=result["how"], qty=qty, gross=gross,
+                     charges=cost, net=round(gross - cost, 2), pct=result["pct"], invested=round(qty * result["entry"], 2))
+            _rate(t)
+        else:
+            t["status"] = "no data"
+    if t["status"] == "pending":
+        t["finished"] = claude_record.finished(made, now)       # its day is over: Score now can replay it
+    return t
+
+
+def _option_money(side, qty, entry, exit_price):
+    """(gross P&L, charges) of qty units of an option in and out, Paper Trading 2's option charges."""
+    from options import services as osvc
+
+    gross = (exit_price - entry) * qty * (1 if side == "BUY" else -1)
+    other = "SELL" if side == "BUY" else "BUY"
+    cost = osvc.charges(side, round(entry * qty, 2))["total"] + osvc.charges(other, round(exit_price * qty, 2))["total"]
+    return round(gross, 2), float(cost)
+
+
+def _lot(o):
+    con = o.get("contract") or {}
+    lot = con.get("lot_size") or (int(o["quantity"]) // int(o["lots"]) if o.get("quantity") and o.get("lots") else 0)
+    return int(lot or 0)
+
+
+def _option_trade(row, o, made, saved, source, scored, now):
+    """One option order of a saved list, as a trade of one lot.  made: the list's time; saved: when its premiums were
+    priced (the replay starts there)."""
+    con, stock = o["contract"], (o.get("stock_code") or "").removesuffix(".NS")
+    t = {"id": o["id"], "day": row.session, "made": made, "source": source, "kind": "option", "code": o.get("name") or o["code"],
+         "symbol": o.get("name") or o["code"], "side": o["side"], "label": o.get("label") or "",
+         "name": f"{o.get('label') or 'Option'} for {o['stock_side']} {stock}" if stock else (o.get("label") or "Option"),
+         "conviction": o.get("conviction"), "stop_pct": o.get("stop_pct"), "target_pct": o.get("target_pct"),
+         "status": "pending", "entry": None, "exit": None, "how": None, "qty": 0, "lots": 1, "invested": 0.0, "gross": 0.0,
+         "charges": 0.0, "net": 0.0, "gross_pct": None, "net_pct": None, "underlying": con.get("symbol")}
+    result = scored.get(o["id"])
+    qty = _lot(o)
+    if result is None and o["id"] in scored:
+        t["status"] = "no data"                                  # Angel One had no candles of the contract
+    elif result:
+        if qty:
+            gross, cost = _option_money(o["side"], qty, result["entry"], result["exit"])
+            margin = o.get("margin") if o["side"] == "SELL" else None
+            invested = float(margin) / max(int(o.get("lots") or 1), 1) if margin else qty * result["entry"]
+            t.update(status="done", entry=result["entry"], exit=result["exit"], how=result["how"], qty=qty, gross=gross,
+                     charges=cost, net=round(gross - cost, 2), pct=result["pct"], invested=round(invested, 2))
+            _rate(t)
+        else:
+            t["status"] = "no data"
+    if t["status"] == "pending":
+        t["finished"] = claude_record.finished(saved, now)
+    return t
+
+
+def trades(start, end, source="all", now=None, category=""):
+    """Every counted recommendation of this source from start to end (days), oldest first: the stocks (category
+    "stocks"), the option orders ("options"), or both ("")."""
+    from . import claude_option_record
+    from .models import ClaudeOrderList
+
+    now = now or datetime.now(IST)
+    scored = claude_record.load() if category != "options" else {}
+    opt_scored = claude_option_record.load() if category != "stocks" else {}
+    seen, out = set(), []
+    rows = ClaudeOrderList.objects.filter(session__gte=start, session__lte=end).order_by("generated")
+    for row in rows:
+        p = row.payload
+        if not wanted(p, source):
+            continue
+        src = source_of(p)
+        made = row.generated.astimezone(IST)
+        if p.get("category") == "options":
+            if category == "stocks":
+                continue
+            saved = row.created_at.astimezone(IST)               # the premiums were priced when the list was saved
+            for o in p.get("orders") or []:
+                if o.get("sample") or not (o.get("id") and o.get("contract") and o.get("side") in ("BUY", "SELL")):
+                    continue
+                stock = o.get("stock_code")
+                key = (src, "option", stock or o.get("name"), o.get("stock_side") if stock else o["side"], row.session)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append(_option_trade(row, o, made, saved, src, opt_scored, now))
+            continue
+        if category == "options":
+            continue
+        for rec in p.get("orders") or []:
+            if not (rec.get("id") and rec.get("code") and rec.get("side") in ("BUY", "SELL")):
+                continue
+            key = (src, rec["code"], rec["side"], row.session)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(_trade(row, rec, made, src, scored, now))
+    return out
+
+
+# ---------------------------------------------------------------- totals
+def _blank():
+    return {"trades": 0, "won": 0, "lost": 0, "invested": 0.0, "gross": 0.0, "charges": 0.0, "net": 0.0, "pending": 0,
+            "options": 0}
+
+
+def _add(bucket, t):
+    if t["status"] == "pending":
+        bucket["pending"] += 1
+        return
+    if t["status"] != "done":
+        return
+    bucket["trades"] += 1
+    bucket["options"] += t.get("kind") == "option"
+    bucket["won" if t["net"] > 0 else "lost"] += 1
+    for k in ("invested", "gross", "charges", "net"):
+        bucket[k] = round(bucket[k] + t[k], 2)
+
+
+def _pct(x, of):
+    return round(100 * x / of, 3) if of else None
+
+
+def _rate(b):
+    """Adds the win rate and the P&L as a % of the money put in."""
+    if "won" in b:
+        b["win_rate"] = round(100 * b["won"] / b["trades"]) if b["trades"] else None
+    for k in ("gross", "charges", "net"):
+        b[f"{k}_pct"] = _pct(b[k], b["invested"])
+    return b
+
+
+def summarise(rows):
+    total, days, months, stocks, sources = _blank(), {}, {}, {}, {}
+    for t in rows:
+        _add(total, t)
+        _add(days.setdefault(t["day"], _blank()), t)
+        _add(months.setdefault((t["day"].year, t["day"].month), _blank()), t)
+        if t["status"] == "done":
+            s = stocks.setdefault(t["code"], {**_blank(), "symbol": t["symbol"], "name": t["name"], "buys": 0, "sells": 0,
+                                              "kind": t.get("kind", "stock")})
+            s["buys" if t["side"] == "BUY" else "sells"] += 1
+            _add(s, t)
+        src = sources.setdefault(t["source"], {**_blank(), "key": t["source"], "label": SOURCES.get(t["source"], "Other"),
+                                               "page": PAGES[t["source"]], "kinds": {}})
+        _add(src, t)
+        _add(src["kinds"].setdefault(t.get("kind", "stock"), _blank()), t)
+    done = [d for d in days.values() if d["trades"]]
+    total["days"] = len(done)
+    total["green_days"] = sum(1 for d in done if d["net"] > 0)
+    total["best"] = max(((d, v["net"]) for d, v in days.items() if v["trades"]), key=lambda x: x[1], default=None)
+    total["worst"] = min(((d, v["net"]) for d, v in days.items() if v["trades"]), key=lambda x: x[1], default=None)
+    total["unscored"] = sum(1 for t in rows if t["status"] == "pending" and t.get("finished"))
+    total["avg"] = round(total["net"] / total["trades"], 2) if total["trades"] else None
+    order = list(SOURCES) + ["other"]
+    return {"total": _rate(total),
+            "days": {d: _rate(v) for d, v in sorted(days.items(), reverse=True)},
+            "months": [{"year": y, "month": m, "first": date(y, m, 1), "last": date(y, m, _cal.monthrange(y, m)[1]), **_rate(v)}
+                       for (y, m), v in sorted(months.items(), reverse=True)],
+            "stocks": sorted((_rate(s) for s in stocks.values()), key=lambda s: (-s["net"], s["symbol"])),
+            "sources": sorted((_source(s) for s in sources.values() if s["trades"] or s["pending"]), key=lambda s: order.index(s["key"]))}
+
+
+def _source(s):
+    """A source's totals, with its stocks and its options apart when it has both."""
+    kinds = s.pop("kinds")
+    s["parts"] = [{"label": "Stocks" if k == "stock" else "Options", **_rate(kinds[k])} for k in ("stock", "option") if k in kinds]
+    if len(s["parts"]) < 2:
+        s["parts"] = []
+    return _rate(s)
+
+
+# ---------------------------------------------------------------- the calendar
+def _level(net, top):
+    if not top:
+        return 1
+    r = abs(net) / top
+    return 1 if r < 0.34 else 2 if r < 0.67 else 3
+
+
+def calendar(start, end, days, today, selected=None):
+    """[{label, first, net, weeks: [[cell | None] * 5]}] from start's month to end's month, Monday to Friday."""
+    top = max((abs(v["net"]) for v in days.values() if v["trades"]), default=0)
+    months, y, m = [], start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        weeks, row = [], [None] * 5
+        net, invested, traded = 0.0, 0.0, False
+        for d in range(1, _cal.monthrange(y, m)[1] + 1):
+            day = date(y, m, d)
+            wd = day.weekday()
+            if wd < 5:
+                v = days.get(day)
+                cell = {"date": day, "in_range": start <= day <= end, "future": day > today, "today": day == today,
+                        "selected": day == selected, "data": v, "tone": "none", "level": 0}
+                if v and v["trades"] and cell["in_range"]:
+                    cell["tone"] = "up" if v["net"] > 0 else "down" if v["net"] < 0 else "flat"
+                    cell["level"] = _level(v["net"], top)
+                    net, invested, traded = net + v["net"], invested + v.get("invested", 0), True
+                elif v and v["pending"] and cell["in_range"]:
+                    cell["tone"] = "pending"
+                row[wd] = cell
+            if wd == 4 or d == _cal.monthrange(y, m)[1]:
+                if any(row):
+                    weeks.append(row)
+                row = [None] * 5
+        months.append({"first": date(y, m, 1), "last": date(y, m, _cal.monthrange(y, m)[1]), "net": round(net, 2) if traded else None,
+                       "net_pct": _pct(net, invested) if traded else None, "weeks": weeks})
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return months

@@ -21,6 +21,9 @@ Products
 * INTRADAY : may be sold short; closed automatically at the end of the day
              (Old mode: when the replay reaches the close; Live: at the
              square-off time, 15:20 IST by default - see squareoff_live_intraday).
+* Options  : Option Trading's live orders (options/services.py) use the wallet
+             of book 2: premium and margin leave the balance and come back as
+             the stock money does, under the same ORDER_LOCK.
 * DELIVERY : long only (a SELL must be covered by a holding); never
              auto-closed.  Live holdings stay in the "live" book.  Old-mode
              holdings live in ONE shared "replay" book so they carry from one
@@ -182,6 +185,23 @@ def get_account(book=1):
     """
     account, _ = PaperAccount.objects.get_or_create(owner_key=f"book:{parse_book(book)}")
     return account
+
+
+def options_of(account):
+    """Option Trading's live account when its orders use this book's wallet (Paper Trading 2), else None."""
+    from options import services as osvc             # it imports this module
+
+    return osvc.get_account() if account.owner_key == f"book:{osvc.WALLET_BOOK}" else None
+
+
+def capital(account):
+    """Everything in a book's wallet at cost: the available balance, the money in open stock positions and, in Paper
+    Trading 2, in open options."""
+    from options import services as osvc
+
+    basis = PaperPosition.objects.filter(account=account).aggregate(s=Sum("cost_basis"))["s"] or ZERO
+    opt = options_of(account)
+    return account.balance + basis + (osvc.held(opt) if opt else ZERO)
 
 
 def make_context(mode, replay_date):
@@ -1014,6 +1034,13 @@ def account_snapshot(account, mode, replay_date=None, company=None):
     blocked = PaperPosition.objects.filter(account=account).aggregate(s=Sum("cost_basis"))["s"] or ZERO
     realized = PaperOrder.objects.filter(account=account).aggregate(s=Sum("realized_pnl"))["s"] or ZERO
     orders = list(PaperOrder.objects.filter(account=account, context=context).select_related("company")[:50])
+    options, opt = None, options_of(account)
+    if opt:                                          # Paper Trading 2: the option orders use this wallet too
+        from options import services as osvc
+
+        money = osvc.totals(opt)
+        blocked, realized = blocked + money["blocked"], realized + money["realized"]
+        options = osvc.book_view(opt) if mode == LIVE else None
 
     # Resume a replay where the user left off - the clock is shared by every stock on that
     # date, so use the latest order time across all of them - but only while something
@@ -1043,6 +1070,7 @@ def account_snapshot(account, mode, replay_date=None, company=None):
         "orders": [serialize_order(o) for o in orders],
         "limit_orders": [serialize_limit(lo) for lo in limits],
         "trades": trade_log(account, mode, replay_date),
+        "options": options,
         "resume_market_time": resume,
     }
 

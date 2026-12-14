@@ -2461,22 +2461,127 @@ class OrderValueLimitTests(TestCase):
 
 
 class ClaudeOrderHistoryTests(TestCase):
+    SCORED = {"x-TST-SELL": {"result": "profit", "entry": 100.0, "exit": 98.0, "how": "target", "pct": 2.0}}
+
     def test_refresh_lists_are_archived_once_and_history_renders(self):
         from . import claude_board
-        from .models import BrokerOrder, ClaudeOrderList
+        from .models import ClaudeOrderList
         payload = {"generated": "2026-11-02T10:05:00+05:30", "session": svc.today_ist().isoformat(), "counts": {"SELL": 1},
+                   "source": "Signal board",
                    "orders": [{"id": "x-TST-SELL", "code": "TST.NS", "name": "Test", "side": "SELL", "price_at": 100,
                                "stop": 101, "target": 98, "stop_pct": 1, "target_pct": 2, "conviction": "High"}]}
         claude_board.archive(payload)
         claude_board.archive(payload)
         self.assertEqual(ClaudeOrderList.objects.count(), 1)
-        BrokerOrder.objects.create(account="vivek", session=svc.today_ist(), rec_id="x-TST-SELL", code="TST.NS", side="SELL",
-                                   quantity=5, stop=101, target=98, status="closed", entry_price=100, exit_price=98)
-        r = self.client.get(reverse("paper_trading:claude_orders_history"))
-        self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "Vivek · 5 · closed")
-        self.assertContains(r, "₹10.00")
-        self.assertEqual(self.client.get(reverse("paper_trading:claude_orders_history") + "?days=7&account=sethu").status_code, 200)
+        url = reverse("paper_trading:claude_orders_history")
+        with mock.patch("paper_trading.claude_record.load", return_value=self.SCORED):
+            r = self.client.get(url)
+            self.assertEqual(r.status_code, 200)
+            total = r.context["total"]
+            self.assertEqual((total["trades"], total["won"], total["gross"]), (1, 1, 2000.0))     # 1,000 shares, 100 -> 98 short
+            self.assertAlmostEqual(total["net"], total["gross"] - total["charges"], places=2)
+            self.assertGreater(total["charges"], 0)
+            self.assertEqual((total["invested"], total["gross_pct"]), (100000.0, 2.0))                # % of the money put in
+            self.assertAlmostEqual(total["net_pct"], total["net"] / 1000, places=3)
+            self.assertContains(r, "₹2,000.00")
+            self.assertContains(r, "+2.00%")
+            self.assertContains(r, "Profit and Loss Details")
+            self.assertNotContains(r, "Vivek")
+            self.assertEqual(r.context["day"], svc.today_ist())
+            self.assertEqual(self.client.get(url, {"source": "agent"}).context["total"]["trades"], 0)
+            self.assertEqual(self.client.get(url, {"source": "claude"}).context["total"]["trades"], 1)
+            for q in ({"range": "week"}, {"range": "custom", "from": "2026-11-01", "to": "2026-11-30"}, {"range": "nope", "source": "x"},
+                      {"days": "7", "account": "sethu"}, {"day": "bad"}, {"category": "options"}):
+                self.assertEqual(self.client.get(url, q).status_code, 200, q)
+            csv = self.client.get(url, {"format": "csv"})
+            self.assertEqual(csv["Content-Type"], "text/csv; charset=utf-8")
+            text = csv.content.decode("utf-8-sig")
+            self.assertIn("TST,Test,SELL,High", text)
+            self.assertIn("Put in,Realised P&L,Realised %,Charges,Net P&L,Net %", text)
+            self.assertIn(",100000.0,2000.0,2.0,", text)
+
+    def test_score_now_starts_the_replay_in_the_background(self):
+        url = reverse("paper_trading:claude_orders_history_score")
+        with mock.patch("paper_trading.claude_record.start_update", return_value=True) as start:
+            self.assertEqual(self.client.get(url).json(), {"started": False, "running": False})
+            self.assertTrue(self.client.post(url).json()["started"])
+        start.assert_called_once()
+
+
+class ClaudePnlTests(TestCase):
+    """The P&L calendar of the Claude Orders history (claude_pnl.py)."""
+
+    def make(self, source, when, *recs, **extra):
+        from .models import ClaudeOrderList
+        made = datetime(2026, 12, 9, *when, tzinfo=svc.IST)
+        orders = [{"id": f"{source}-{h}{m}-{c}-{s}", "code": c, "name": c, "side": s, "stop_pct": 1, "target_pct": 2}
+                  for c, s in recs for h, m in [when]]
+        ClaudeOrderList.objects.create(generated=made, session=made.date(), count=len(orders),
+                                       payload={"source": source, "orders": orders, **extra})
+        return orders
+
+    def test_sources(self):
+        from .claude_pnl import source_of
+        for payload, key in (({"source": "Signal board"}, "claude"), ({"source": "Nifty 50 screen (turnover 25-50 cr)"}, "claude"),
+                             ({"source": "Signal board 2.0"}, "claude2"), ({"source": "Claude Orders 2.0 new rules, replayed"}, "claude2"),
+                             ({"source": "Bull vs Bear debate (Judge agent)"}, "agent"), ({"source": "Claude Agent Orders"}, "agent2"),
+                             ({"source": "Claude chat"}, "other"), ({"source": "Claude Orders options", "category": "options",
+                                                                     "for": "Signal board 2.0"}, "claude2"),
+                             ({"source": "Claude Agent Option Orders", "category": "options"}, "agent2")):
+            self.assertEqual(source_of(payload), key, payload)
+
+    def test_a_repeat_counts_once_per_source(self):
+        from . import claude_pnl
+        a = self.make("Signal board", (10, 0), ("AAA.NS", "BUY"), ("BBB.NS", "SELL"))
+        b = self.make("Signal board", (10, 30), ("AAA.NS", "BUY"), ("AAA.NS", "SELL"))
+        c = self.make("Bull vs Bear debate (Judge agent)", (10, 5), ("AAA.NS", "BUY"))
+        self.make("Claude Orders options", (10, 1), ("AAA.NS", "BUY"), category="options", **{"for": "Signal board"})   # no contract: skipped
+        scored = {a[0]["id"]: {"entry": 250.0, "exit": 255.0, "how": "target", "pct": 2.0, "result": "profit"},
+                  a[1]["id"]: None,                                             # no candles on Angel One
+                  b[1]["id"]: {"entry": 250.0, "exit": 252.5, "how": "stop loss", "pct": -1.0, "result": "loss"}}
+        now = datetime(2026, 12, 9, 12, 0, tzinfo=svc.IST)
+        with mock.patch("paper_trading.claude_record.load", return_value=scored):
+            rows = claude_pnl.trades(now.date(), now.date(), "all", now=now)
+            only = claude_pnl.trades(now.date(), now.date(), "agent", now=now)
+        self.assertEqual([(t["id"], t["status"]) for t in rows],
+                         [(a[0]["id"], "done"), (a[1]["id"], "no data"), (c[0]["id"], "pending"), (b[1]["id"], "done")])
+        self.assertEqual([t["id"] for t in only], [c[0]["id"]])
+        self.assertFalse(rows[2]["finished"])                                  # 12:00: the day is not over
+        first = rows[0]
+        self.assertEqual((first["qty"], first["gross"], first["invested"], first["gross_pct"]), (400, 2000.0, 100000.0, 2.0))   # Rs 1,00,000 / 250
+        self.assertEqual(rows[3]["gross"], -1000.0)                             # short 400 at 250, out at 252.5
+        s = claude_pnl.summarise(rows)["total"]
+        self.assertEqual((s["trades"], s["won"], s["lost"], s["pending"], s["gross"], s["invested"], s["gross_pct"]),
+                         (2, 1, 1, 1, 1000.0, 200000.0, 0.5))
+        self.assertEqual(rows[3]["gross_pct"], -1.0)
+        self.assertIsNone(rows[2]["net_pct"])                                   # pending: no % yet
+        self.assertAlmostEqual(s["net"], s["gross"] - s["charges"], places=2)
+
+    def test_calendar_has_a_dot_per_weekday(self):
+        from datetime import date
+        from . import claude_pnl
+        days = {date(2026, 12, 9): {"trades": 2, "net": -50.0, "pending": 0, "invested": 200000.0},
+                date(2026, 12, 8): {"trades": 1, "net": 200.0, "pending": 0, "invested": 100000.0}}
+        cal = claude_pnl.calendar(date(2026, 11, 15), date(2026, 12, 10), days, date(2026, 12, 10), selected=date(2026, 12, 9))
+        self.assertEqual([m["first"] for m in cal], [date(2026, 11, 1), date(2026, 12, 1)])
+        dec = cal[1]
+        cells = [c for w in dec["weeks"] for c in w if c]
+        self.assertEqual(len(cells), 23)                                        # weekdays in December 2026
+        self.assertEqual(dec["weeks"][0][:2], [None, cells[0]])                 # 1 Dec 2026 is a Tuesday
+        by = {c["date"]: c for c in cells}
+        self.assertEqual((by[date(2026, 12, 8)]["tone"], by[date(2026, 12, 8)]["level"]), ("up", 3))
+        self.assertEqual((by[date(2026, 12, 9)]["tone"], by[date(2026, 12, 9)]["level"], by[date(2026, 12, 9)]["selected"]), ("down", 1, True))
+        self.assertTrue(by[date(2026, 12, 11)]["future"])
+        self.assertEqual((dec["net"], dec["net_pct"]), (150.0, 0.05))                # of Rs 3,00,000 put in
+        self.assertIsNone(cal[0]["net"])
+        self.assertFalse(next(c for w in cal[0]["weeks"] for c in w if c)["in_range"])     # 2 Nov is before the 15th
+
+    def test_rupees_in_indian_grouping(self):
+        from .templatetags.pnl import inr, pct, tone
+        self.assertEqual([inr(123456.784), inr(-2112.63), inr(0), inr(999.5, 0), inr(None), inr(-0.001)],
+                         ["₹1,23,456.78", "−₹2,112.63", "₹0.00", "₹1,000", "—", "₹0.00"])
+        self.assertEqual([tone(1), tone(-1), tone(0), tone(None)], ["up", "down", "", ""])
+        self.assertEqual([pct(1.234), pct(-0.456), pct(0), pct(-0.001), pct(None), pct(2, 1)], ["+1.23%", "−0.46%", "0.00%", "0.00%", "—", "+2.0%"])
 
 
 class MostActiveCandidateTests(TestCase):

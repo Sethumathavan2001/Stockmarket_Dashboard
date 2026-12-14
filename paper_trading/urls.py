@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import claude_chat, claude_debate, claude_orders, claude_orders2, views
+from . import claude_chat, claude_debate, claude_options, claude_orders, claude_orders2, views
 from .agents import views as agent_views
 
 app_name = "paper_trading"
@@ -38,6 +38,7 @@ urlpatterns = [
     path("api/paper/claude-orders/connect/", claude_orders.connect_ip, name="claude_orders_connect"),
     path("api/paper/claude-orders/totp/", claude_orders.totp, name="claude_orders_totp"),
     path("claude-orders/history/", claude_orders.history, name="claude_orders_history"),
+    path("api/paper/claude-orders/history/score/", claude_orders.history_score, name="claude_orders_history_score"),
     path("claude-orders-2/", claude_orders2.page, name="claude_orders2"),
     path("api/paper/claude-orders-2/", claude_orders2.state, name="claude_orders2_state"),
     path("api/paper/claude-orders-2/place/", claude_orders2.place, name="claude_orders2_place"),
@@ -58,6 +59,13 @@ urlpatterns = [
     path("api/paper/claude-orders-agents/events/", agent_views.events, name="claude_orders_agents_events"),
     path("api/paper/claude-orders-agents/weights/", agent_views.weights, name="claude_orders_agents_weights"),
     path("api/paper/claude-orders-agents/review/", agent_views.review, name="claude_orders_agents_review"),
+    # Claude Agent Option Orders: the same agents on NIFTY options - the Options tab of every Claude Orders page
+    path("api/paper/claude-orders-options/", agent_views.options_state, name="claude_orders_options_state"),
+    path("api/paper/claude-orders-options/run/", agent_views.options_run, name="claude_orders_options_run"),
+    path("api/paper/claude-orders-options/place/", agent_views.options_place, name="claude_orders_options_place"),
+    # ... and the page's own stocks as option trades (claude_options.py) - the top of the same tab
+    path("api/paper/claude-orders-options/stocks/", claude_options.state_view, name="claude_orders_options_stocks"),
+    path("api/paper/claude-orders-options/stocks/place/", claude_options.place_view, name="claude_orders_options_stocks_place"),
 ]
 
 # Project-level urls.py:

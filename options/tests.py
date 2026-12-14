@@ -7,6 +7,7 @@ from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
 
+from paper_trading import services as paper
 from prediction.market_time import IST
 
 from . import chain as ch
@@ -24,7 +25,7 @@ def q(ltp, bid=None, ask=None, iv=15.0):
 
 
 class OptionsBase(TestCase):
-    """NIFTY, lot 65, spot 22600; quotes and market status are set per test."""
+    """NIFTY, lot 65, spot 22600, Rs 5,00,000 in Paper Trading 2's wallet; quotes and market status are set per test."""
 
     def setUp(self):
         cache.clear()
@@ -40,6 +41,7 @@ class OptionsBase(TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.acct = svc.get_account()
+        paper.add_to_wallet(paper.get_account(2), "500000")
 
     def order(self, side, lots=1, strike=22600, t="CE", now=MON_10, **kw):
         return svc.place_order(self.acct, symbol="NIFTY", expiry=EXP, strike=strike, option_type=t, side=side,
@@ -49,8 +51,7 @@ class OptionsBase(TestCase):
         return OptionPosition.objects.get(account=self.acct, strike=strike, option_type=t, product=product)
 
     def bal(self):
-        self.acct.refresh_from_db()
-        return self.acct.balance
+        return svc.cash(self.acct)
 
 
 class ChargesAndMarginTests(TestCase):
@@ -197,9 +198,115 @@ class WatcherTests(OptionsBase):
         self.assertEqual(svc.settle_expired(self.acct, datetime(2026, 10, 28, 10, 0, tzinfo=IST), price_of), [])
 
 
+class SharedWalletTests(OptionsBase):
+    """The live option orders use Paper Trading 2's wallet and show on its page; replay and Paper Trading do not."""
+
+    def free(self):
+        return paper.get_account(2).balance
+
+    def snap(self, book=2, mode="live", **kw):
+        return self.client.get(reverse("paper_trading:account"), {"book": book, "mode": mode, **kw}).json()
+
+    def test_premium_margin_and_charges_move_paper_trading_2(self):
+        self.quotes.update({(22600.0, "CE"): q(100, bid=99, ask=100), (22600.0, "PE"): q(140, bid=140, ask=141)})
+        other = paper.get_account(1).balance
+        b = self.order("BUY", lots=2)
+        self.assertEqual(self.free(), D("500000") - D("13000") - b.charges)
+        self.assertEqual(b.balance_after, self.free())
+        s = self.order("SELL", t="PE")
+        margin = svc.short_margin("NIFTY", 22600, 22600, "PE", 65)
+        self.assertEqual(self.free(), D("500000") - 13000 - b.charges + 9100 - s.charges - margin)
+        self.assertEqual(svc.available(self.acct), self.free())
+        self.assertEqual(paper.capital(paper.get_account(2)), D("500000") - b.charges - s.charges)     # at cost: only the charges are gone
+        for p in OptionPosition.objects.all():
+            svc.exit_position(self.acct, p.pk, now=MON_10)
+        done = OptionOrder.objects.all()
+        self.assertEqual(self.free(), D("500000") + sum(o.realized_pnl - o.charges for o in done))
+        self.assertEqual(paper.get_account(1).balance, other)
+
+    def test_margin_of_a_short_closed_in_parts_comes_back_whole(self):
+        self.quotes[(22600.0, "PE")] = q(140, bid=140, ask=140)
+        self.spot = 22601.0                                            # a margin that doesn't divide by three
+        self.order("SELL", t="PE", lots=3)
+        for _ in range(3):
+            self.order("BUY", t="PE")
+        self.assertEqual(self.free(), D("500000") - sum(o.charges for o in OptionOrder.objects.all()))
+
+    def test_stock_money_and_option_money_are_the_same_money(self):
+        self.quotes[(22600.0, "CE")] = q(130)
+        paper.withdraw_from_wallet(paper.get_account(2), "495000")
+        with self.assertRaisesMessage(svc.TradeError, "₹5,000.00 is available in Paper Trading 2"):
+            self.order("BUY")
+        svc.add_funds(self.acct, "10000")
+        self.assertEqual(self.free(), D("15000"))
+        self.order("BUY")
+        with self.assertRaisesMessage(paper.TradeError, "withdraw at most"):
+            paper.withdraw_from_wallet(paper.get_account(2), "15000")
+
+    def test_expiry_gives_the_margin_back(self):
+        self.quotes[(22800.0, "CE")] = q(40, bid=40)
+        s = self.order("SELL", strike=22800)
+        svc.settle_expired(self.acct, datetime(2026, 10, 27, 15, 31, tzinfo=IST), mock.Mock(return_value=22700.0))
+        self.assertEqual(self.free(), D("500000") + 2600 - s.charges)
+
+    def test_paper_trading_2_shows_positions_orders_and_trades(self):
+        self.quotes.update({(22600.0, "CE"): q(100, bid=99, ask=100), (22600.0, "PE"): q(140, bid=140, ask=141)})
+        b = self.order("BUY", lots=2, product="MIS", stop_loss=80, target=150)
+        self.quotes[(22600.0, "CE")] = q(120, bid=120, ask=121)
+        x = self.order("SELL", lots=1, product="MIS")
+        s = self.order("SELL", t="PE")
+        self.order("BUY", t="PE", order_type="LIMIT", limit_price=100)
+        a = self.snap()
+        o = a["options"]
+        ce, pe = sorted(o["positions"], key=lambda p: p["name"])
+        self.assertEqual((ce["name"], ce["product"], ce["quantity"], ce["lots"], ce["avg_price"], ce["stop_loss"], ce["target_price"]),
+                         ("NIFTY 27 OCT 22600 CE", "MIS", 65, 1, 100.0, 80.0, 150.0))
+        self.assertEqual(pe["quantity"], -65)
+        self.assertEqual([(y["side"], y["status"]) for y in o["orders"]], [("SELL", "COMPLETE"), ("SELL", "COMPLETE"), ("BUY", "COMPLETE")])
+        self.assertEqual(o["orders"][0]["balance_after"], float(s.balance_after))
+        self.assertEqual([(y["status"], y["limit_price"]) for y in o["limit_orders"]], [("PENDING", 100.0)])
+        self.assertEqual([(t["status"], t["side"], t["quantity"]) for t in o["trades"]],
+                         [("OPEN", "LONG", 65), ("OPEN", "SHORT", 65), ("CLOSED", "LONG", 65)])
+        fees = b.charges / 2 + x.charges
+        self.assertAlmostEqual(o["trades"][2]["pnl"], float(1300 - fees), delta=0.011)                  # (120 - 100) x 65
+        self.assertEqual(o["trades"][0]["position_id"], ce["id"])
+        self.assertAlmostEqual(a["balance"], float(self.free()), places=2)
+        self.assertAlmostEqual(a["blocked"], 6500 + pe["blocked_margin"], places=2)
+        self.assertAlmostEqual(a["realized_pnl"], float(1300 - b.charges - x.charges - s.charges), places=2)
+        self.assertEqual((a["positions"], a["orders"], a["trades"]), ([], [], []))                      # the stock lists stay stocks only
+
+    def test_only_paper_trading_2_and_only_live(self):
+        self.quotes[(22600.0, "CE")] = q(100, ask=100)
+        self.order("BUY")
+        self.assertIsNone(self.snap(book=1)["options"])
+        self.assertEqual(self.snap(book=1)["blocked"], 0)
+        old = self.snap(mode="replay", date="2025-03-05")
+        self.assertIsNone(old["options"])
+        self.assertEqual(old["blocked"], 6500)                         # it is the same wallet in Old mode
+        replay = svc.get_account(replay=True)
+        self.assertIsNone(svc.wallet(replay))
+        self.assertEqual(svc.available(replay), svc.START_BALANCE)
+
+    def test_a_flip_is_two_trades(self):
+        self.quotes[(22600.0, "CE")] = q(100, bid=100, ask=100)
+        self.order("BUY", lots=1)
+        self.order("SELL", lots=3)
+        self.assertEqual([(t["status"], t["side"], t["quantity"]) for t in svc.trade_log(self.acct)],
+                         [("OPEN", "SHORT", 130), ("CLOSED", "LONG", 65)])
+
+    def test_the_page(self):
+        html = self.client.get(reverse("paper_trading:page2")).content.decode()
+        self.assertIn(reverse("options:state"), html)
+        self.assertIn("Live orders from the", html)
+        self.assertNotIn("Live orders from the", self.client.get(reverse("paper_trading:page")).content.decode())
+
+
 class ApiTests(OptionsBase):
     def test_page_place_duplicate_and_state(self):
-        self.assertEqual(self.client.get(reverse("options:page")).status_code, 200)
+        r = self.client.get(reverse("options:page"))
+        self.assertEqual((r.status_code, r.context["initial"]["product"]), (200, "NRML"))
+        r = self.client.get(reverse("options:page"), {"symbol": "NIFTY", "product": "MIS"})       # from a recommendation
+        self.assertEqual(r.context["initial"]["product"], "MIS")
         self.quotes[(22600.0, "CE")] = q(130)
         body = {"symbol": "NIFTY", "expiry": EXP.isoformat(), "strike": 22600, "option_type": "CE", "side": "BUY",
                 "lots": 1, "product": "NRML", "order_type": "MARKET", "client_order_id": "abc"}

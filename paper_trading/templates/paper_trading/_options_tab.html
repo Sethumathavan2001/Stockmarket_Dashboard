@@ -1,0 +1,610 @@
+{% comment %}
+The Stocks | Options tabs of every Claude Orders page. Put it right after the page head:
+  Stocks   the page's own content - every block of it inside an element with data-pane="stocks"
+  Options  1. the page's own stock recommendations as option trades: a call bought for a BUY, a put for a SELL
+              (paper_trading/claude_options.py, /api/paper/claude-orders-options/stocks/?page=...)
+           2. the NIFTY option recommendations (buying and selling), the same on every page: the Claude Agent Orders
+              process on NIFTY options (paper_trading/agents/option_orders.py, /api/paper/claude-orders-options/)
+The page is opt_page when the include gives it (the debate page), else v2 / chat / agents / board from the page's flags.
+The open tab is kept in the address (#options), so it can be bookmarked and reloaded.
+{% endcomment %}
+<style>
+  html:not([data-otab="options"]) [data-pane="options"], html[data-otab="options"] [data-pane="stocks"]{ display:none !important; }
+  .otabs{ display:flex; gap:4px; margin-top:16px; border-bottom:2px solid var(--border); }
+  .otab{ border:0; background:none; font:inherit; font-size:14px; font-weight:700; color:var(--text-muted); padding:9px 20px; margin-bottom:-2px; border-bottom:3px solid transparent; border-radius:8px 8px 0 0; cursor:pointer; display:inline-flex; align-items:center; gap:8px; }
+  .otab:hover{ background:var(--panel); color:var(--text); }
+  .otab[aria-selected="true"]{ color:var(--navy-800); border-bottom-color:var(--blue-600); }
+  .otab:focus-visible{ outline:2px solid var(--blue-600); outline-offset:-2px; }
+  .otab-n{ font-size:10.5px; font-weight:800; padding:1px 7px; border-radius:999px; white-space:nowrap; }
+  .otab-n.up{ background:var(--green-bg); color:var(--green-dark); } .otab-n.down{ background:var(--red-bg); color:var(--red-dark); }
+
+  .opt{ font-size:13px; line-height:1.55; }
+  .opt a{ color:var(--blue-600); font-weight:600; text-decoration:none; }
+  .opt ul{ margin:4px 0 0; padding-left:18px; } .opt li{ margin:2px 0; }
+  .opt details > summary{ cursor:pointer; color:var(--blue-600); font-weight:600; font-size:12.5px; margin:0; }
+  .opt .btn{ text-decoration:none; } .opt .btn.ghost{ color:var(--navy-800); }
+  .opt .btn.opt-run{ background:var(--navy-800); } .opt .btn.opt-all{ background:var(--claude); }
+  .opt .btn.opt-buy{ background:var(--green); } .opt .btn.opt-sell{ background:var(--red); }
+  .opt-sub{ color:var(--text-muted); font-size:12px; }
+  .opt .opt-up{ color:var(--green-dark); } .opt .opt-down{ color:var(--red-dark); } .opt .opt-flat{ color:var(--text-muted); }
+  .opt-bar{ margin-top:16px; background:var(--panel); border:1px solid var(--border); border-radius:var(--radius); padding:14px 18px; display:grid; gap:12px; }
+  .opt-bar .opt-meta{ color:var(--text-muted); line-height:1.6; } .opt-bar .opt-meta b{ color:var(--text); }
+  .opt-ctrl{ display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+  .opt-funds{ margin-left:auto; font-size:12.5px; color:var(--text-muted); } .opt-funds b{ color:var(--text); font-family:'JetBrains Mono',monospace; }
+  .opt-job{ margin-top:14px; border:1px dashed var(--border); border-radius:var(--radius); padding:12px 16px; font-size:12.5px; color:var(--text-muted); }
+  .opt-job .now{ display:flex; align-items:center; gap:8px; color:var(--navy-800); font-weight:700; font-size:13.5px; }
+  .opt-job .now i{ width:12px; height:12px; border:2px solid var(--blue-50); border-top-color:var(--blue-600); border-radius:50%; animation:optspin .8s linear infinite; flex:none; }
+  .opt-job .row{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  @keyframes optspin{ to{ transform:rotate(360deg); } }
+  .opt-note{ margin-top:14px; padding:10px 14px; border-radius:8px; font-size:13.5px; background:var(--blue-50); color:var(--navy-800); }
+  .opt-note.warn{ background:var(--amber-bg); color:var(--amber); } .opt-note.error{ background:var(--red-bg); color:var(--red-dark); }
+
+  .opt-card{ margin-top:16px; border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); background:#fff; overflow:hidden; }
+  .opt-card.view-up{ border-top:3px solid var(--green); } .opt-card.view-down{ border-top:3px solid var(--red); }   /* not .up / .down: the pages colour those green / red */
+  .opt-ch{ display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 16px; padding:12px 16px; }
+  .opt-ch .t{ display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; font-size:15px; font-weight:700; }
+  .opt-pill{ display:inline-block; font-size:11px; font-weight:800; padding:2px 9px; border-radius:999px; white-space:nowrap; background:var(--panel); color:var(--text-muted); border:1px solid var(--border); }
+  .opt-pill.up, .opt-pill.BUY{ background:var(--green); color:#fff; border-color:transparent; }
+  .opt-pill.down, .opt-pill.SELL{ background:var(--red); color:#fff; border-color:transparent; }
+  .opt-pill.pick{ background:var(--purple-bg); color:var(--purple); border-color:transparent; }
+  .opt-pill.sample{ background:var(--amber-bg); color:var(--amber); border-color:transparent; }
+  .opt-card.samples{ border-style:dashed; box-shadow:none; }
+  .opt-lv{ display:flex; flex-wrap:wrap; gap:6px 26px; padding:8px 16px; background:var(--panel); border-top:1px solid var(--border); border-bottom:1px solid var(--border); font-size:12.5px; color:var(--text-muted); }
+  .opt-lv b{ color:var(--text); font-family:'JetBrains Mono',monospace; font-weight:700; }
+  .opt-sec{ padding:10px 16px; } .opt-sec + .opt-sec, .opt-trades + .opt-sec, details[open] > summary.opt-sec + .opt-sec{ border-top:1px solid var(--border); }
+  .opt-trades{ display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:14px; padding:4px 16px 14px; }
+  .opt-trade{ border:1px solid var(--border); border-radius:10px; padding:12px 14px; display:flex; flex-direction:column; gap:8px; }
+  .opt-trade.pick{ border:2px solid var(--purple); padding:11px 13px; }
+  .opt-th{ min-height:24px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11.5px; font-weight:800; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); }
+  .opt-con{ font-size:15px; font-weight:700; display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .opt-kv{ display:grid; grid-template-columns:max-content 1fr; gap:3px 14px; margin:0; }
+  .opt-kv dt{ color:var(--text-muted); } .opt-kv dd{ margin:0; text-align:right; font-family:'JetBrains Mono',monospace; font-size:12.5px; }
+  .opt-kv .over{ grid-column:1 / -1; text-align:left; font-family:inherit; font-size:12px; color:var(--amber); }
+  .opt-money{ border-top:1px dashed var(--border); padding-top:8px; }
+  .opt-place{ display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-top:auto; padding-top:4px; }
+  .opt-place label{ font-size:12px; color:var(--text-muted); display:inline-flex; align-items:center; gap:6px; }
+  .opt-place input{ width:74px; border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-family:'JetBrains Mono',monospace; font-size:13px; background:#fff; }
+  td .opt-place{ flex-wrap:nowrap; margin:0; padding:0; gap:6px; } td .opt-place input{ width:58px; } td .opt-place .btn{ padding:6px 12px; }
+  td .opt-msg{ white-space:normal; min-width:200px; padding:6px 8px; } td .opt-place + .opt-msg{ margin-top:6px; }
+  .opt-msg{ border-radius:8px; padding:8px 10px; font-size:12.5px; background:var(--panel); color:var(--text-muted); }
+  .opt-msg.veto{ background:var(--amber-bg); color:var(--amber); } .opt-msg.error{ background:var(--red-bg); color:var(--red-dark); } .opt-msg.done{ background:var(--green-bg); color:var(--green-dark); }
+  .opt-grid{ display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:8px; margin-top:8px; }
+  .opt-box{ border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:12.5px; min-width:0; overflow-wrap:anywhere; }
+  .opt-box h5{ margin:0 0 4px; font-size:12.5px; }
+  .opt-tbl{ overflow-x:auto; } .opt-tbl table{ width:100%; border-collapse:collapse; font-size:12.5px; }
+  .opt-tbl th, .opt-tbl td{ text-align:left; padding:5px 8px; border-bottom:1px solid var(--border); white-space:nowrap; background:none; text-transform:none; letter-spacing:0; }
+  .opt-tbl th{ font-size:11px; color:var(--text-muted); } .opt-tbl .n{ text-align:right; font-family:'JetBrains Mono',monospace; }
+  .opt h4{ margin:0 0 4px; font-size:13px; }
+  .otab-n.so{ background:var(--blue-50); color:var(--navy-800); }
+  .so-tbl td{ vertical-align:top; } .so-tbl td:first-child{ white-space:normal; min-width:130px; max-width:180px; }
+  .so-tbl td.so-do{ white-space:normal; min-width:180px; max-width:250px; } .so-tbl td.so-go{ white-space:normal; min-width:190px; }
+  .so-stock{ font-weight:700; } .so-stock .opt-pill{ margin-right:6px; }
+  .so-off td{ background:var(--panel); } .so-left{ border-top:1px solid var(--border); }
+  .so-warn{ color:var(--amber); font-size:11.5px; }
+  .opt h3{ margin:22px 0 0; font-size:15px; color:var(--navy-800); }
+  @media (max-width:700px){ .opt-funds{ margin-left:0; flex-basis:100%; } .otab{ flex:1; justify-content:center; } }
+</style>
+<div class="otabs" role="tablist" aria-label="Stocks or NIFTY options">
+  <button type="button" class="otab" id="otabStocks" data-tab="stocks" role="tab" aria-selected="true" aria-controls="stocksPane">Stocks</button>
+  <button type="button" class="otab" id="otabOptions" data-tab="options" role="tab" aria-selected="false" aria-controls="optPane" tabindex="-1">Options <span class="otab-n so" id="otabSo" hidden></span><span class="otab-n" id="otabBadge" hidden></span></button>
+</div>
+<section class="opt" id="optPane" data-pane="options" role="tabpanel" aria-labelledby="otabOptions">
+  <article class="opt-card" id="soCard" aria-live="polite">
+    <div class="opt-ch"><div class="t">Option trades for this page's stocks <span class="opt-pill" title="MIS: squared off at 15:20 today, never carried overnight">INTRADAY</span></div>
+      <div class="opt-sub" id="soSub"></div></div>
+    <div class="opt-sec opt-sub">What to do in options for each stock recommendation on the Stocks tab: <b>BUY</b> the stock → <b>buy its call</b>, <b>SELL</b> the stock →
+      <b>buy its put</b> (at the money, nearest expiry). The stop and target are the stock's own, turned into option prices. <b>Place</b> buys it in <b>Paper Trading 2</b>.</div>
+    <div class="opt-note" id="soNote" hidden></div>
+    <div id="soBody"></div>
+    <details><summary class="opt-sec">How these option trades are worked out</summary><div class="opt-sec opt-sub" id="soHow"></div></details>
+  </article>
+  <h3>NIFTY options</h3>
+  <div class="opt-bar">
+    <div class="opt-meta"><b>NIFTY option recommendations</b> - the Claude Agent Orders process on NIFTY options: the gatekeepers, the market
+      regime, the analysts, the Bull / Bear / Devil's Advocate debate and the Judge decide whether NIFTY goes up or down; the planner, Risk
+      Manager and Exposure agent turn that view into two trades, <b>option buying</b> and <b>option selling</b>, and the Judge picks the one that
+      fits better. <span id="optInfo"></span></div>
+    <div class="opt-ctrl">
+      <button class="btn opt-run" id="optAnalyse" type="button" title="The code agents on NIFTY now: gatekeepers, regime, analysts and the option contracts (about a minute). No recommendation yet - the Claude agents decide.">Run analysts</button>
+      <button class="btn opt-all" id="optAll" type="button">Run all agents</button>
+      <a class="btn ghost" href="{% url 'paper_trading:page2' %}" title="The paper account these trades go to: its wallet, positions, orders and P&amp;L">Open Paper Trading 2 →</a>
+      <a class="btn ghost" href="{% url 'options:page' %}?symbol=NIFTY&amp;product=MIS" title="The whole option chain, and the option positions with their Greeks">Open the Options page →</a>
+      <a class="btn ghost" href="{% url 'paper_trading:claude_orders_history' %}?category=options" title="Every option order, kept in the Claude Orders history: replayed as one lot in its P&amp;L calendar, with how the placed trades ended">Saved option orders →</a>
+      <span class="opt-funds" id="optFunds"></span>
+    </div>
+  </div>
+  <div class="opt-job" id="optJob" hidden aria-live="polite"></div>
+  <div class="opt-note" id="optNote" hidden></div>
+  <div id="optRecs"></div>
+  <div id="optSamples"></div>
+  <div id="optAgents"></div>
+  <details class="opt-card"><summary class="opt-sec">How these recommendations work</summary><div class="opt-sec opt-sub" id="optHow"></div></details>
+</section>
+<script>
+(() => {
+'use strict';
+const URLS = { state: "{% url 'paper_trading:claude_orders_options_state' %}", run: "{% url 'paper_trading:claude_orders_options_run' %}",
+  place: "{% url 'paper_trading:claude_orders_options_place' %}", chain: "{% url 'options:chain' 'SYMBOL' %}", paper2: "{% url 'paper_trading:page2' %}",
+  stocks: "{% url 'paper_trading:claude_orders_options_stocks' %}", stocksPlace: "{% url 'paper_trading:claude_orders_options_stocks_place' %}" };
+const PAGE = "{% if opt_page %}{{ opt_page }}{% elif v2 %}v2{% elif chat %}chat{% elif agents %}agents{% else %}board{% endif %}";
+const $ = (id) => document.getElementById(id), root = document.documentElement;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const f2 = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const f0 = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+const lv = (v) => v == null ? '—' : f2.format(v);                                              // a NIFTY level
+const px = (v) => v == null ? '—' : '₹' + f2.format(v);                                        // a premium
+const rs = (v) => v == null ? '—' : (v < 0 ? '−₹' : '₹') + f0.format(Math.abs(v));             // an amount
+const pc = (v, d = 2) => v == null ? '—' : (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(d) + '%';
+const when = (iso, o) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false, ...o });
+const hm = (iso) => when(iso, { hour: '2-digit', minute: '2-digit' });
+const day = (d) => when(d.slice(0, 10) + 'T12:00:00+05:30', { weekday: 'short', day: '2-digit', month: 'short' });
+const con = (k) => `${k.symbol} ${when(k.expiry + 'T12:00:00+05:30', { day: '2-digit', month: 'short' })} ${k.strike} ${k.option_type}`;
+const lots = (n) => `${n} lot${n === 1 ? '' : 's'}`;
+const list = (xs) => (xs || []).length ? `<ul>${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+const csrf = () => { const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/); return m ? decodeURIComponent(m[1]) : ''; };
+function toast(msg, kind = 'info') { const t = document.createElement('div'); t.className = 'toast ' + kind; t.textContent = msg; $('toasts').appendChild(t); setTimeout(() => t.remove(), 7000); }
+
+let ST = null, loadErr = '', seq = 0, timer = null, liveTimer = null, liveAt = 0, wasRunning = false;
+const LIVE = {}, EDIT = {}, MSG = {}, SIG = {}, BUSY = new Set();      // EDIT: lots typed, MSG: why a placement failed - by trade id
+const visible = () => root.dataset.otab === 'options' && !document.hidden;
+const who = (id) => (ST.names || {})[id] || id || '', agent = (id) => who(id).replace(/ Agent$/, '');
+const changed = (key, value) => { const s = JSON.stringify(value); if (SIG[key] === s) return false; SIG[key] = s; return true; };
+
+/* ---------------- the tabs ---------------- */
+const TABS = [...document.querySelectorAll('.otab')];
+function show(name, fromUser) {
+  if (name === 'options') root.dataset.otab = 'options'; else delete root.dataset.otab;
+  TABS.forEach((t) => { const on = t.dataset.tab === name; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; });
+  if (fromUser) history.replaceState(null, '', name === 'options' ? '#options' : location.pathname + location.search);
+  if (name === 'options') { load(); loadStocks(); }
+}
+const fromHash = () => show(location.hash === '#options' ? 'options' : 'stocks');
+TABS.forEach((t, i) => {
+  t.addEventListener('click', () => show(t.dataset.tab, true));
+  t.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const n = TABS[(i + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
+    e.preventDefault(); show(n.dataset.tab, true); n.focus();
+  });
+});
+window.addEventListener('hashchange', fromHash);
+document.addEventListener('visibilitychange', () => { if (visible()) { load(); loadStocks(); } });
+
+/* ---------------- loading: the state, and the contracts' prices now (the Options page's chain) ---------------- */
+async function load() {
+  clearTimeout(timer);
+  const n = ++seq;
+  try {
+    const r = await fetch(URLS.state, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    if (n !== seq) return;                                       // a newer answer is on its way
+    ST = d; loadErr = '';
+  } catch (e) { if (n !== seq) return; loadErr = e.message; }
+  render();
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf() }, body: JSON.stringify(body) });
+  let d = {}; try { d = await r.json(); } catch (e) { /* not JSON: the status says it */ }
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+async function loadLive() {
+  clearTimeout(liveTimer);
+  const keys = ST ? [...new Set([...(ST.recs_today ? ST.recs : []), ...(ST.is_today ? ST.samples.map((t) => t.contract) : [])].map((x) => `${x.symbol}|${x.expiry}`))] : [];
+  if (!visible() || !keys.length) return;
+  liveAt = Date.now();
+  await Promise.all(keys.map(async (key) => {
+    const [symbol, expiry] = key.split('|');
+    try {
+      const r = await fetch(`${URLS.chain.replace('SYMBOL', encodeURIComponent(symbol))}?expiry=${expiry}`);
+      if (!r.ok) return;
+      const d = await r.json(), sides = {};
+      d.rows.forEach((x) => ['CE', 'PE'].forEach((c) => { if (x[c]) sides[`${x.strike}|${c}`] = x[c]; }));
+      LIVE[key] = { spot: d.spot, sides };
+    } catch (e) { /* the next round tries again */ }
+  }));
+  paintLive();
+  clearTimeout(liveTimer);
+  if (visible() && ST.market_status === 'OPEN') liveTimer = setTimeout(loadLive, 15000);
+}
+function paintNow(t, L) {
+  const el = t.id && document.querySelector(`[data-now="${CSS.escape(t.id)}"]`), q = L && t.contract && L.sides[`${t.contract.strike}|${t.contract.option_type}`];
+  if (!el || !q || !q.ltp || !t.entry) return;
+  const move = (q.ltp / t.entry - 1) * 100, good = t.action === 'BUY' ? move : -move;          // a written option earns as it gets cheaper
+  el.innerHTML = `now ${px(q.ltp)} <span class="${good > 0 ? 'opt-up' : good < 0 ? 'opt-down' : 'opt-flat'}">${pc(move, 1)}</span>`;
+}
+function paintLive() {
+  (ST ? ST.samples : []).forEach((t) => paintNow(t, LIVE[`${t.contract.symbol}|${t.contract.expiry}`]));
+  (ST ? ST.recs : []).forEach((r) => {
+    const L = LIVE[`${r.symbol}|${r.expiry}`];
+    if (!L) return;
+    const s = document.querySelector(`[data-spot="${CSS.escape(r.id)}"]`);
+    if (s && L.spot) s.textContent = lv(L.spot);
+    r.trades.forEach((t) => paintNow(t, L));
+  });
+}
+
+/* ---------------- drawing ---------------- */
+function render() {
+  clearTimeout(timer);
+  if (visible()) timer = setTimeout(load, ST && ST.job.running ? 2500 : 30000);
+  note();
+  if (!ST) return;
+  const run = ST.run, J = ST.job;
+  head(); job(); badge(); how();
+  const newRecs = changed('recs', [ST.recs, ST.recs_today, ST.market_status]), newSamples = changed('samples', [ST.samples, ST.is_today, ST.market_status]);
+  const fresh = newRecs || newSamples;
+  if (newRecs) recs();
+  if (newSamples) samples();
+  if (changed('run', [run && run.id, run && run.status, run && run.finished])) $('optAgents').innerHTML = run ? (run.stocks || []).map(agentsHtml).join('') : '';
+  if (wasRunning && !J.running) {
+    if (J.error) toast('The NIFTY option agents stopped: ' + J.error, 'error');
+    else if (run && run.id === (ST.decided || {}).id) toast(ST.recs.length ? 'The option recommendations are ready' : 'The agents decided: no option trade now', ST.recs.length ? 'success' : 'info');
+    else toast(ST.has_key ? 'NIFTY analysed' : 'NIFTY analysed - type /option-orders in Claude Code for the decision');
+  }
+  wasRunning = J.running;
+  if (fresh || Date.now() - liveAt > 14000) loadLive();          // every 15 s, not at every poll of a running job
+}
+function head() {
+  const J = ST.job, f = ST.funds;
+  $('optInfo').innerHTML = ST.has_key ? `The Claude agents run on ${esc(ST.model)} through the API.`
+    : 'There is no ANTHROPIC_API_KEY in .env, so the Claude agents can\'t run from this page: type <b>/option-orders</b> in Claude Code - it runs the whole process and fills this tab. <b>Run analysts</b> shows the analysts\' view only.';
+  $('optAnalyse').disabled = J.running;
+  $('optAll').disabled = J.running || !ST.has_key;
+  $('optAll').title = ST.has_key ? 'The whole process: the code agents, the Bull, Bear, Devil\'s Advocate and Judge through the Anthropic API (it costs money), then the two option trades'
+    : 'Needs ANTHROPIC_API_KEY in .env - type /option-orders in Claude Code instead';
+  $('optFunds').innerHTML = f ? `Paper Trading 2: <b>${rs(f.capital)}</b> · free <b>${rs(f.available)}</b> · ${f.open_positions} open option position${f.open_positions === 1 ? '' : 's'}` : '';
+}
+function job() {
+  const J = ST.job, box = $('optJob');
+  box.hidden = !J.running && !J.error;
+  box.innerHTML = J.running ? `<div class="now"><i></i>${esc(J.stage || 'Starting')}${J.cost_usd ? ` · $${Number(J.cost_usd).toFixed(2)} so far` : ''}</div>`
+      + (J.steps || []).slice(-8).map((s) => `<div class="row" title="${esc(s.text)}">${esc(s.t)} ${s.who && s.who !== 'Pipeline' ? `<b>${esc(s.who)}</b> ` : ''}${esc(String(s.text).split('\n')[0])}</div>`).join('')
+    : J.error ? `<b class="opt-down">The last run stopped:</b> ${esc(J.error)}` : '';
+}
+function badge() {
+  const b = $('otabBadge'), r = ST.recs_today ? ST.recs[0] : null;
+  b.hidden = !r;
+  if (r) { b.className = 'otab-n ' + r.view; b.textContent = `${r.symbol} ${r.view === 'up' ? '▲' : '▼'}`; b.title = `The agents expect ${r.symbol} to go ${r.view} (${r.confidence}%)`; }
+}
+function note() {
+  const box = $('optNote'), run = ST && ST.run, out = [];
+  let kind = '';
+  const say = (text, k) => { out.push(text); kind = kind || k || ''; };
+  if (loadErr) say(`Could not read the option recommendations (${esc(loadErr)})${ST ? ' - showing the last ones.' : '.'}`, 'error');
+  else if (ST && !ST.job.running) {
+    const go = ST.has_key ? 'press <b>Run all agents</b>' : 'type <b>/option-orders</b> in Claude Code';
+    const s = run && (run.stocks || [])[0], skip = run && (run.skipped || [])[0];
+    if (!run) say(`No option recommendation yet - ${go}.`);
+    else if (!ST.is_today) say(`The agents have not run on NIFTY today (last run: ${day(run.started)}) - for a recommendation ${go}.`, 'warn');
+    else if (!s) say(`NIFTY could not be read${skip ? ': ' + esc(skip.reason) : '.'}`, 'error');
+    else if (!s.debated) {
+      const g = s.gates, at = g.timing.next_allowed_time;
+      say(`<b>No option trade now:</b> the ${g.timing.allowed ? 'Sanity Checker' : 'Timing Agent'} stopped NIFTY at ${hm(run.started)} - ${esc(g.timing.allowed ? g.sanity.issues.join(' ') : g.timing.reason)}`
+        + (at ? ` Next chance: ${day(at)} ${hm(at)}.` : ''), 'warn');
+    } else if (run.status !== 'decided') say(`The analysts finished at ${hm(run.started)}; the Claude agents have not decided on it yet - ${go}.`);
+    else if (!ST.recs.length) {
+      const f = s.final || {};
+      say(`<b>No option trade now</b> (decided ${hm(run.finished)})${f.vetoed_by ? `, stopped by the ${esc(who(f.vetoed_by))}` : ''}: ${esc(f.reason || '')}`);
+    }
+  }
+  if (ST && ST.recs.length) {
+    if (!ST.recs_today) say(`The recommendation below is from ${day(ST.decided.at)} and can no longer be placed.`, 'warn');
+    else if (run && run.id !== ST.decided.id) say(`The recommendation below was decided at ${hm(ST.decided.at)}.`);
+    if (ST.recs_today && ST.recs.some((r) => r.stale)) say('NSE did not answer when the trades were priced: they use an older copy of the option chain.', 'warn');
+  }
+  box.hidden = !out.length; box.className = 'opt-note' + (kind ? ' ' + kind : ''); box.innerHTML = out.join('<br>');
+}
+
+/* a recommendation: the view, and the two ways to trade it */
+function recs() {
+  $('optRecs').innerHTML = ST.recs.map((r) => {
+    const up = r.view === 'up', can = r.trades.filter((t) => t.approved), gone = r.trades.some((t) => t.placed);
+    return `<article class="opt-card view-${r.view}">
+      <div class="opt-ch"><div class="t">${esc(r.name || r.symbol)} <span class="opt-pill ${r.view}">${up ? '▲ UP' : '▼ DOWN'}${r.option_style === 'SELL' ? ' OR FLAT' : ''}</span><span class="opt-pill">${r.confidence}% · ${esc(r.conviction)}</span><span class="opt-pill" title="MIS: squared off at 15:20 today, never carried overnight">INTRADAY</span></div>
+        <div class="opt-sub">Decided ${hm(r.made)} · expiry ${day(r.expiry)} (${r.expiry_today ? 'today' : `${Number(r.days_to_expiry).toFixed(1)} days`}) · lot ${r.lot_size}${r.atm_iv ? ` · IV ${r.atm_iv}%` : ''}</div></div>
+      <div class="opt-lv"><span>${esc(r.symbol)} then <b>${lv(r.level)}</b></span><span>now <b data-spot="${esc(r.id)}">—</b></span>
+        <span>Wrong ${up ? 'below' : 'above'} <b class="opt-down">${lv(r.stop)}</b></span><span>${r.plan_valid ? 'Target' : 'First level in the way'} <b class="opt-up">${lv(r.target_1)}</b></span>
+        ${r.target_2 ? `<span>Target 2 <b>${lv(r.target_2)}</b></span>` : ''}</div>
+      <div class="opt-sec"><b>Judge:</b> ${esc(r.summary)}${can.length > 1 && !gone ? '<div class="opt-sub">Two ways to trade the same view - place one of them.</div>' : ''}</div>
+      <div class="opt-trades">${r.trades.map((t) => tradeHtml(r, t)).join('')}</div>
+      <div class="opt-sec"><details><summary>Why, and when the view is wrong</summary>${list(r.deciding_factors)}
+        <div class="opt-sub" style="margin-top:6px"><b>The view is wrong</b> on ${esc(String(r.invalidation || '').replace(/^A /, 'a '))} <b>Stop from</b> ${esc(r.stop_basis)}. <b>Trailing:</b> ${esc(r.trailing_rule)}</div></details></div>
+    </article>`;
+  }).join('');
+  paintLive();
+}
+/* four example trades while there is no recommendation: they can be placed too */
+function sampleDo(t, why) {
+  if (t.placed) return placedHtml(t.placed);
+  const off = why || BUSY.has(t.id);
+  return `<div class="opt-place"><input type="number" min="1" max="100" step="1" value="${EDIT[t.id] || 1}" data-lots="${esc(t.id)}" aria-label="Lots of ${esc(con(t.contract))}"${off ? ' disabled' : ''}>
+      <button type="button" class="btn opt-${t.action.toLowerCase()}" data-place="${esc(t.id)}"${off ? ' disabled' : ''} title="${esc(why || 'A market order in Paper Trading 2 at the live price, squared off at 15:20')}">${BUSY.has(t.id) ? 'Placing…' : `Place ${t.action}`}</button></div>
+    ${MSG[t.id] ? `<div class="opt-msg error">${esc(MSG[t.id])}</div>` : ''}`;
+}
+function samples() {
+  const xs = ST.samples || [], why = !ST.is_today ? 'These are from an earlier day - run the analysts first.' : ST.market_status !== 'OPEN' ? 'The market is closed.' : '';
+  const amt = (t, v) => `<span data-amt="${esc(t.id)}" data-one="${v}">${rs(v * (EDIT[t.id] || 1))}</span>`;
+  $('optSamples').innerHTML = xs.length ? `<article class="opt-card samples">
+    <div class="opt-ch"><div class="t">Sample option trades <span class="opt-pill sample">SAMPLE · NOT A RECOMMENDATION</span> <span class="opt-pill" title="MIS: squared off at 15:20, never carried overnight">INTRADAY</span></div>
+      <div class="opt-sub">Prices of ${day(xs[0].made)} ${hm(xs[0].made)} · lot ${xs[0].contract.lot_size}</div></div>
+    <div class="opt-sec opt-sub">The agents recommend no option trade now. These four show each kind of trade on the contracts they read: no agent approved or sized them, and the
+      stop and target are fixed NIFTY distances, not a plan. You can still place one: a market order in <b>Paper Trading 2</b> at the live price, with the stop and target at the same
+      distances from NIFTY at that moment, squared off at 15:20. A real recommendation replaces them.${why ? ` <b>${why}</b>` : ''}</div>
+    <div class="opt-sec opt-tbl"><table><thead><tr><th>Trade</th><th>Contract</th><th>Earns if</th><th class="n">Premium</th><th class="n">Stop loss</th><th class="n">Target</th><th class="n">Pay / margin</th><th class="n">Loss at stop</th><th class="n">Gain at target</th><th>Lots · place in Paper Trading 2</th></tr></thead>
+    <tbody>${xs.map((t) => `<tr><td><span class="opt-pill ${t.action}">${esc(t.label)}</span></td><td><b>${esc(con(t.contract))}</b></td>
+      <td>${esc(t.contract.symbol)} ${t.action === 'BUY' ? `goes ${t.view} soon` : `stays ${t.view === 'up' ? 'above' : 'below'} ${t.contract.strike}`}</td><td class="n">${px(t.entry)}<div class="opt-sub" data-now="${esc(t.id)}"></div></td>
+      <td class="n">${px(t.stop)}<div class="opt-sub">at ${lv(t.stop_level)}</div></td><td class="n">${px(t.target)}<div class="opt-sub">at ${lv(t.target_level)}</div></td>
+      <td class="n">${amt(t, t.action === 'BUY' ? t.premium_value : t.margin)}<div class="opt-sub">${t.action === 'BUY' ? 'premium' : 'margin'}</div></td>
+      <td class="n opt-down">${amt(t, t.risk_amount)}</td><td class="n opt-up">${amt(t, t.reward_amount)}</td><td>${sampleDo(t, why)}</td></tr>`).join('')}</tbody></table></div></article>` : '';
+  paintLive();
+}
+function tradeHtml(r, t) {
+  const k = t.contract, buy = t.action === 'BUY', sg = (plus) => plus === buy ? '+' : '−';
+  const idea = buy ? `Earns if NIFTY goes ${r.view} soon; time decay works against it. The most it can lose is the premium.`
+    : `You receive the premium now and keep it if NIFTY stays ${r.view === 'up' ? 'above' : 'below'} the strike. It blocks margin, and a fast move through the strike can cost more than the premium.`;
+  return `<div class="opt-trade${t.preferred ? ' pick' : ''}">
+    <div class="opt-th"><span>${esc(t.label)}</span>${t.preferred ? '<span class="opt-pill pick" title="The way that fits this view better: from the regime, the IV, the days to expiry and the open-interest walls">Judge\'s pick</span>' : ''}</div>
+    ${k ? `<div class="opt-con"><span class="opt-pill ${t.action}">${t.action}</span>${esc(con(k))}</div>
+      <div class="opt-sub">${esc(k.why || '')}${k.oi ? ` · OI ${f0.format(k.oi)}` : ''}${k.delta != null ? ` · delta ${k.delta}` : ''}${k.iv ? ` · IV ${k.iv}%` : ''}</div>` : ''}
+    <div class="opt-sub">${idea}</div>
+    ${t.entry != null ? `<dl class="opt-kv"><dt>Premium</dt><dd>${px(t.entry)}</dd><dt></dt><dd class="opt-sub" data-now="${esc(t.id)}"></dd>
+      <dt>Stop loss</dt><dd>${px(t.stop)} <span class="opt-down">${sg(false)}${t.stop_pct}%</span><div class="opt-sub">at NIFTY ${lv(t.stop_level)}</div></dd>
+      <dt>Target</dt><dd>${px(t.target)} <span class="opt-up">${sg(true)}${t.target_pct}%</span><div class="opt-sub">at NIFTY ${lv(t.target_level)}</div></dd>
+      <dt>Risk : reward</dt><dd>1 : ${t.rr}</dd></dl>` : ''}
+    ${t.approved && !t.placed ? `<dl class="opt-kv opt-money" data-money="${esc(t.id)}">${money(t, EDIT[t.id] || t.lots)}</dl>` : ''}
+    ${placeHtml(r, t)}</div>`;
+}
+function money(t, n) {
+  const x = n / t.lots, c = ST.config, still = t.flat == null ? null : (t.flat - t.entry) * n * t.contract.lot_size * (t.action === 'BUY' ? 1 : -1);
+  return `<dt>Size</dt><dd>${lots(n)} = ${f0.format(n * t.contract.lot_size)}</dd>`
+    + (t.action === 'BUY' ? `<dt>You pay</dt><dd>${rs(t.premium_value * x)}</dd>`
+                          : `<dt>You receive</dt><dd>${rs(t.premium_value * x)}</dd><dt>Margin blocked</dt><dd>${rs(t.margin * x)}</dd>`)
+    + `<dt>Loss at the stop</dt><dd class="opt-down">${rs(t.risk_amount * x)}</dd><dt>Gain at the target</dt><dd class="opt-up">${rs(t.reward_amount * x)}</dd>`
+    + (still == null ? '' : `<dt title="What time decay alone does to the premium (Black-Scholes on today's IV)">NIFTY flat until 15:20</dt><dd class="${still < 0 ? 'opt-down' : 'opt-up'}">${still > 0 ? '+' : ''}${rs(still)}</dd>`)
+    + (n > t.lots ? `<dd class="over">Over the Risk Manager's ${lots(t.lots)} (at most ${c.risk_per_trade_pct}% of the account at risk a trade).</dd>` : '');
+}
+function placedHtml(p) {
+  return `<div class="opt-msg done">Placed ${hm(p.time)}: ${p.side} ${lots(p.lots)} at ${px(p.price)}, stop ${px(p.stop)}, target ${px(p.target)}.`
+    + (p.closed ? ` Closed at ${px(p.exit_price)} (${esc(String(p.exit_reason).replace('_', ' '))}): <b class="${p.pnl < 0 ? 'opt-down' : 'opt-up'}">${p.pnl > 0 ? '+' : ''}${rs(p.pnl)}</b> after charges.` : '')
+    + ` <a href="${URLS.paper2}">${p.closed ? 'Trade' : 'Position and P&amp;L'} in Paper Trading 2 →</a></div>`;
+}
+function placeHtml(r, t) {
+  if (t.placed) return placedHtml(t.placed);
+  if (!t.approved) return `<div class="opt-msg veto"><b>Not recommended</b> - ${esc(agent(t.vetoed_by))}: ${esc(t.veto_reason)}</div>`;
+  const why = r.trades.some((x) => x.placed) ? 'The other trade of this view is placed - one trade per view.'
+    : !ST.recs_today ? 'From an earlier day - it can no longer be placed.' : ST.market_status !== 'OPEN' ? 'The market is closed.' : '';
+  const off = why || BUSY.has(t.id);
+  return `<div class="opt-place"><label>Lots <input type="number" min="1" max="100" step="1" value="${EDIT[t.id] || t.lots}" data-lots="${esc(t.id)}"${off ? ' disabled' : ''}></label>
+      <button type="button" class="btn opt-${t.action.toLowerCase()}" data-place="${esc(t.id)}"${off ? ' disabled' : ''} title="A market order in Paper Trading 2, squared off at 15:20. The stop and target are worked out again from the plan's NIFTY levels at that moment.">${BUSY.has(t.id) ? 'Placing…' : `Place ${t.action} · paper`}</button>
+      ${why ? `<span class="opt-sub">${why}</span>` : ''}</div>${MSG[t.id] ? `<div class="opt-msg error">${esc(MSG[t.id])}</div>` : ''}`;
+}
+
+/* what every agent said about NIFTY */
+const dirCls = (d) => d === 'BULLISH' ? 'opt-up' : d === 'BEARISH' ? 'opt-down' : 'opt-flat';
+const ok = (yes, a, b) => `<span class="${yes ? 'opt-up' : 'opt-down'}">${yes ? a : b}</span>`;
+function report(id, r, w) {
+  const extra = [r.structure && 'Structure: ' + r.structure, r.buildup && 'Build-up: ' + r.buildup, r.market_alignment && 'Alignment: ' + r.market_alignment, r.event_risk && 'Event risk: ' + r.event_risk].filter(Boolean).join(' · ');
+  return `<details class="opt-box"><summary>${esc(agent(id))} <span class="${dirCls(r.direction)}">${esc(r.direction)} ${r.score}</span> <span class="opt-sub">confidence ${r.confidence}${w != null ? ` · weight ${w}` : ''}</span></summary>
+    ${esc(r.summary || '')}${extra ? `<div class="opt-sub">${esc(extra)}</div>` : ''}${list(r.evidence)}${(r.warnings || []).length ? `<div class="opt-down">Warnings</div>${list(r.warnings)}` : ''}</details>`;
+}
+function caseHtml(title, c) {
+  return c ? `<div class="opt-box"><h5>${title} · conviction ${c.conviction}</h5>${esc(c.thesis)}<ul>${(c.supporting_points || []).map((p) => `<li>${esc(p.point)} <span class="opt-sub">(${esc(agent(p.source_agent))})</span></li>`).join('')}</ul>
+    <b>Biggest weakness:</b> ${esc(c.biggest_weakness)}</div>` : '';
+}
+function menuHtml(m) {
+  if (!m) return '';
+  const row = (view, key, label) => { const k = m[view][key];
+    return k ? `<tr><td>NIFTY ${view}</td><td>${label}</td><td><b>${esc(con(k))}</b></td><td class="n">${px(k.premium)}</td><td class="n">${k.bid ?? '—'} / ${k.ask ?? '—'}</td><td class="n">${k.iv ?? '—'}</td><td class="n">${k.delta ?? '—'}</td>
+      <td class="n">${k.oi == null ? '—' : f0.format(k.oi)}</td><td class="n">${k.chg_oi == null ? '—' : f0.format(k.chg_oi)}</td><td>${esc(k.why || '')}</td></tr>` : ''; };
+  return `<div class="opt-sec"><h4>The contracts the agents chose between <span class="opt-sub">- at the analysis, NIFTY ${lv(m.spot)}, expiry ${day(m.expiry)}, lot ${m.lot_size}</span></h4>
+    <div class="opt-tbl"><table><thead><tr><th>If</th><th>Way</th><th>Contract</th><th class="n">Premium</th><th class="n">Bid / ask</th><th class="n">IV %</th><th class="n">Delta</th><th class="n">Open interest</th><th class="n">Change</th><th>Why this strike</th></tr></thead>
+    <tbody>${row('up', 'buy', 'buy')}${row('up', 'sell', 'sell')}${row('down', 'buy', 'buy')}${row('down', 'sell', 'sell')}</tbody></table></div></div>`;
+}
+function agentsHtml(s) {
+  const run = ST.run, g = s.gates, reg = s.regime || {}, w = s.weighted || {}, d = s.devil, j = s.judge, p = s.plan, f = s.final;
+  const an = Object.entries(s.analysts || {}), said = an.filter(([, r]) => r.confidence), silent = an.filter(([, r]) => !r.confidence).map(([id]) => agent(id));
+  return `<details class="opt-card" ${ST.recs.length ? '' : 'open'}><summary class="opt-sec">What every agent said about ${esc(s.name || s.symbol)} <span class="opt-sub">- run of ${day(run.started)} ${hm(run.started)}${s.price ? `, ${lv(s.price)} (${pc(s.change_pct)})` : ''}${f ? `, decision ${esc(f.decision.replace('_', ' '))}` : ''}</span></summary>
+    <div class="opt-sec"><div class="opt-sub">${esc((run.market || {}).summary || '')}</div><div class="opt-grid">
+      <div class="opt-box"><h5>Timing Agent ${ok(g.timing.allowed, 'allowed', 'blocked')}</h5>${esc(g.timing.reason)}</div>
+      <div class="opt-box"><h5>Sanity Checker ${ok(g.sanity.allowed, 'passed', 'blocked')}</h5>${list(g.sanity.issues) || 'The data is fresh and sensible.'}</div>
+      <div class="opt-box"><h5>Market Regime: ${esc(reg.regime || '—')}</h5>${reg.recommended_strategy === 'avoid' ? 'No strategy fits' : `Fits ${esc(reg.recommended_strategy || '—')}; avoid ${esc((reg.avoid_strategies || []).join(', ') || '—')}`}.${list(reg.reasons)}</div></div></div>
+    ${menuHtml(s.option_menu)}
+    <div class="opt-sec"><h4>Analysts <span class="opt-sub">- weighted together</span> <span class="${dirCls(w.direction)}">${esc(w.direction || '')} ${w.score ?? ''}</span></h4>
+      <div class="opt-grid">${said.map(([id, r]) => report(id, r, (w.weights || {})[id])).join('')}</div>${silent.length ? `<div class="opt-sub" style="margin-top:6px">Nothing to go on for an index or right now: ${esc(silent.join(', '))}.</div>` : ''}</div>
+    ${s.bull ? `<div class="opt-sec"><h4>The debate</h4><div class="opt-grid">${caseHtml('Bullish Agent', s.bull)}${caseHtml('Bearish Agent', s.bear)}
+      ${d ? `<div class="opt-box"><h5>Devil's Advocate · stronger side: ${esc(d.stronger_side)} · ${d.does_case_survive ? 'survives' : 'does not survive'}</h5>${list(d.challenges)}</div>` : ''}</div></div>` : ''}
+    ${j ? `<div class="opt-sec"><h4>Judge <span class="opt-pill ${j.decision}">${j.decision === 'BUY' ? 'NIFTY UP' : j.decision === 'SELL' ? 'NIFTY DOWN' : 'NO TRADE'}</span> <span class="opt-sub">${j.confidence}% confidence (${ST.config.min_confidence}% needed)${j.option_style && j.option_style !== 'NONE' ? ` · prefers option ${j.option_style === 'BUY' ? 'buying' : 'selling'}` : ''}</span></h4>${esc(j.summary)}${list(j.deciding_factors)}
+      <div class="opt-sub">Agree: ${esc((j.agents_agreeing || []).map(agent).join(', ') || '—')} · disagree: ${esc((j.agents_disagreeing || []).map(agent).join(', ') || '—')}</div></div>` : ''}
+    ${p ? `<div class="opt-sec"><h4>Entry/Exit Planner ${ok(p.valid, 'clear run to the target', 'no clear run to the target - no option buying')}</h4>NIFTY ${lv(p.entry)} · stop ${lv(p.stop_loss)} (${esc(p.stop_basis)}) · target ${lv(p.target_1)}${p.target_2 ? ` / ${lv(p.target_2)}` : ''} · R:R 1:${p.risk_reward}${p.reject_reason ? `<div class="opt-down">${esc(p.reject_reason)}</div>` : ''}</div>` : ''}
+    ${f && f.vetoed_by ? `<div class="opt-sec"><h4>Stopped by the ${esc(who(f.vetoed_by))}</h4>${esc(f.reason)}</div>` : ''}
+    ${(s.missing || []).length ? `<div class="opt-sec opt-sub">Not read: ${esc(s.missing.join('; '))}</div>` : ''}</details>`;
+}
+function how() {
+  const c = ST.config;
+  if (!changed('how', c)) return;
+  $('optHow').innerHTML = `<ul><li><b>The view</b> is the Judge's: NIFTY up, down or no trade. Under ${c.min_confidence}% confidence, against a HIGH-risk event, in the first minutes and after ${esc(c.last_entry)} there is no trade.</li>
+    <li><b>Option buying</b>: the at-the-money call (up) or put (down) of the nearest expiry. It needs the move, so the planner allows it only with a clear run to a 1:${c.min_rr} target on the NIFTY level.</li>
+    <li><b>Option selling</b>: the out-of-the-money put (up) or call (down) at the open-interest wall, or the first strike beyond the money. It earns if NIFTY only stays on its side of the strike, so it needs no clear run: the stop is the break of the strike (or the view's stop, if nearer), the target the first level in the way, at least 1:${c.option_sell_min_rr}, and never for a premium under ₹${c.option_min_premium}.</li>
+    <li><b>Stop and target</b> are NIFTY levels. The premiums shown are what the option would be worth there now (Black-Scholes on NSE's implied volatility, time decay not counted); they are worked out again from the live price when you place the trade.</li>
+    <li><b>Risk Manager</b>: at most ${c.risk_per_trade_pct}% of the Paper Trading 2 account at risk a trade, ${c.max_daily_loss_pct}% loss a day (its stocks and options together), ${c.max_open_trades} open option positions. <b>Exposure agent</b>: at most ${c.max_sector_positions} NIFTY positions, not more than ${c.max_direction_pct}% of them betting the same way, not the same contract twice.</li>
+    <li><b>Intraday only</b>: every recommendation is closed the same day. <b>Placing</b> sends a MIS market order to <b>Paper Trading 2</b> (stop and target on the premium, squared off at 15:20), one trade per view. It uses that wallet and shows in its Positions, Orders and Trades, and on the Options page. No real option order is ever sent from here.</li>
+    <li><b>Samples</b>: without a recommendation the tab shows a call and a put, bought and sold. You can place them the same way, each once; they are your choice, not the agents'.</li>
+    <li><b>Saved</b>: every decision is kept in the <a href="{% url 'paper_trading:claude_orders_history' %}?category=options">Claude Orders history</a> under Options - the recommended trades, or the samples - with how the placed ones ended. The recommended trades are replayed as one lot each in its P&amp;L calendar (the samples are not counted).</li>
+    <li>The same recommendations show on every Claude Orders page. They are research ideas with modest odds, not investment advice.</li></ul>`;
+}
+
+/* ---------------- buttons ---------------- */
+async function start(what) {
+  $('optAnalyse').disabled = $('optAll').disabled = true;
+  try {
+    ST = await post(URLS.run, { what }); seq++; wasRunning = true;
+    toast(what === 'all' ? 'All the agents started on NIFTY - this takes a few minutes' : 'The analysts started on NIFTY - about a minute', 'success');
+    render();
+  } catch (e) { toast(e.message, 'error'); load(); }
+}
+$('optAnalyse').addEventListener('click', () => start('analyse'));
+$('optAll').addEventListener('click', () => { if (confirm('Run all the agents on NIFTY now? The four Claude agents run through the Anthropic API (it costs money).')) start('all'); });
+$('optSamples').addEventListener('input', (e) => {
+  const id = e.target.dataset.lots, n = Math.floor(Number(e.target.value));
+  if (!id || !(n >= 1)) return;
+  EDIT[id] = n;
+  document.querySelectorAll(`[data-amt="${CSS.escape(id)}"]`).forEach((el) => { el.textContent = rs(el.dataset.one * n); });
+});
+$('optRecs').addEventListener('input', (e) => {
+  const id = e.target.dataset.lots;
+  if (!id) return;
+  const t = ST.recs.flatMap((r) => r.trades).find((x) => x.id === id), n = Math.floor(Number(e.target.value));
+  if (!t || !(n >= 1)) return;
+  EDIT[id] = n;
+  document.querySelector(`[data-money="${CSS.escape(id)}"]`).innerHTML = money(t, n);
+});
+const redraw = () => { recs(); samples(); };
+async function onPlace(e) {
+  const b = e.target.closest('[data-place]'), id = b && b.dataset.place;
+  if (!id || BUSY.has(id)) return;
+  const n = Number(document.querySelector(`[data-lots="${CSS.escape(id)}"]`).value);
+  delete MSG[id];
+  if (!Number.isInteger(n) || n < 1 || n > 100) { MSG[id] = 'Lots must be a whole number from 1 to 100.'; redraw(); return; }
+  EDIT[id] = n; BUSY.add(id); redraw();
+  try {
+    const d = await post(URLS.place, { id, lots: n }), o = d.order;
+    ST = d.state; seq++;
+    toast(`Placed in Paper Trading 2: ${o.side} ${lots(o.lots)} ${o.name} at ${px(o.price)}`, 'success');
+    try { new BroadcastChannel('paper-trading-book-2').postMessage({ type: 'changed', at: Date.now() }); } catch (err) { /* old browser */ }
+  } catch (err) { MSG[id] = err.message; toast(err.message, 'error'); }
+  BUSY.delete(id); SIG.recs = SIG.samples = null; render();
+}
+['optRecs', 'optSamples'].forEach((id) => $(id).addEventListener('click', onPlace));
+
+/* ---------------- 1. the page's stocks as option trades (claude_options.py) ---------------- */
+let SO = null, soErr = '', soSeq = 0, soTimer = null;
+const SEDIT = {}, SMSG = {}, SBUSY = new Set();                 // lots typed, why a placement failed, placing now - by trade id
+async function loadStocks() {
+  clearTimeout(soTimer);
+  const n = ++soSeq;
+  try {
+    const r = await fetch(`${URLS.stocks}?page=${encodeURIComponent(PAGE)}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const d = await r.json();
+    if (n !== soSeq) return;
+    SO = d; soErr = '';
+  } catch (e) { if (n !== soSeq) return; soErr = e.message; }
+  stocksRender();
+}
+const soRows = () => (SO ? SO.rows : []);
+function soWhy() {
+  if (!SO) return '';
+  if (!SO.is_today) return 'The list is from an earlier day.';
+  if (SO.market_status !== 'OPEN') return 'The market is closed.';
+  return '';
+}
+function stocksRender() {
+  clearTimeout(soTimer);
+  if (visible()) soTimer = setTimeout(loadStocks, SO && SO.running ? 2000 : 30000);
+  const b = $('otabSo'), n = soRows().filter((r) => r.status === 'ok').length;
+  b.hidden = !n; b.textContent = n; b.title = `${n} option trade${n === 1 ? '' : 's'} for this page's stocks`;
+  soNote();
+  if (!SO) return;
+  const f = SO.funds;
+  $('soSub').innerHTML = [SO.built_at ? `Priced ${hm(SO.built_at)} on NSE's option chains` : '',
+    SO.generated ? `stock list of ${SO.is_today ? hm(SO.generated) : day(SO.generated) + ' ' + hm(SO.generated)}` : '',
+    f ? `Paper Trading 2 free ${rs(f.available)}` : ''].filter(Boolean).join(' · ');
+  if (changed('soHow', SO.config)) soHow();
+  if (document.activeElement && document.activeElement.closest('#soBody') && document.activeElement.matches('input')) return;   // typing lots
+  if (!changed('so', [SO.rows, SO.is_today, SO.market_status, SO.running, SO.done, SO.funds])) return;
+  soBody();
+}
+function soNote() {
+  const box = $('soNote'), out = [];
+  let kind = '';
+  const say = (t, k) => { out.push(t); kind = kind || k || ''; };
+  if (soErr) say(`Could not read the option trades (${esc(soErr)})${SO ? ' - showing the last ones.' : '.'}`, 'error');
+  if (SO) {
+    if (!SO.is_today) say(SO.session ? `This page's stock list is from ${day(SO.session)}. Today's list brings today's option trades.` : "This page has no stock list yet. Its option trades come with it.", 'warn');
+    else if (!SO.count) say("This page's list has no stock recommendation now, so there is no option trade.");
+    else if (SO.running) say(`Pricing the options of ${SO.total} stock${SO.total === 1 ? '' : 's'} on NSE: ${SO.done} done…`);
+    if (SO.error) say(`The last pricing stopped: ${esc(SO.error)}`, 'error');
+    if (SO.rows.some((r) => r.stale)) say('NSE did not answer for some stocks: they use an older copy of the option chain.', 'warn');
+  }
+  box.hidden = !out.length; box.className = 'opt-note' + (kind ? ' ' + kind : ''); box.innerHTML = out.join('<br>');
+}
+function soMoney(r, n) {
+  const o = r.one, over = n > r.lots && !r.over_risk;
+  return { pay: rs(o.cost * n), loss: rs(o.risk * n), gain: rs(o.reward * n), flat: o.flat == null ? null : o.flat * n,
+    warn: [r.over_risk ? `1 lot risks ${rs(o.risk)}, over the ${rs(r.risk_limit)} limit (${SO.config.risk_per_trade_pct}% of the account)` : '',
+           over ? `Over the suggested ${lots(r.lots)} (${SO.config.risk_per_trade_pct}% of the account at risk)` : '',
+           r.over_cash ? `1 lot costs ${rs(o.cost)}, more than the free cash` : ''].filter(Boolean) };
+}
+function soRow(r) {
+  const k = r.contract, stock = `<td><div class="so-stock"><span class="opt-pill ${r.stock_side}">${r.stock_side}</span>${esc(r.symbol)}</div>
+      <div class="opt-sub">${esc(r.name)}${r.conviction ? ` · ${esc(r.conviction)}` : ''}</div></td>`;
+  const what = k ? `<td class="so-do"><span class="opt-pill BUY">${r.label === 'Call buy' ? 'BUY CALL' : 'BUY PUT'}</span><div><b>${esc(con(k))}</b></div>
+      <div class="opt-sub">${esc(r.symbol)} ${lv(r.spot)}${k.delta != null ? ` · delta ${k.delta}` : ''}${k.iv ? ` · IV ${k.iv}%` : ''}${k.oi ? ` · OI ${f0.format(k.oi)}` : ''}</div>
+      ${r.spread_pct > 5 ? `<div class="so-warn">Wide bid / ask: ${r.spread_pct}% apart</div>` : ''}</td>` : '<td>—</td>';
+  if (r.placed) {
+    return `<tr>${stock}${what}<td colspan="6">${placedHtml(r.placed)}</td></tr>`;
+  }
+  if (r.status !== 'ok') return `<tr class="so-off">${stock}${what}<td colspan="6"><div class="opt-msg ${r.status === 'error' ? 'error' : 'veto'}">${esc(r.note)}</div></td></tr>`;
+  const n = SEDIT[r.id] || r.lots, m = soMoney(r, n), why = soWhy(), off = why || SBUSY.has(r.id);
+  return `<tr>${stock}${what}
+    <td class="n">${px(r.entry)}<div class="opt-sub">lot ${f0.format(r.lot_size)}</div></td>
+    <td class="n">${px(r.stop)} <span class="opt-down">−${r.stop_pct}%</span><div class="opt-sub" title="The stock price this premium goes with">stock ${lv(r.stop_level)}</div></td>
+    <td class="n">${px(r.target)} <span class="opt-up">+${r.target_pct}%</span><div class="opt-sub" title="The stock price this premium goes with">stock ${lv(r.target_level)}</div></td>
+    <td class="n" data-so-pay="${esc(r.id)}">${m.pay}</td>
+    <td class="n"><span class="opt-down" data-so-loss="${esc(r.id)}">${m.loss}</span><div class="opt-up" data-so-gain="${esc(r.id)}">${m.gain}</div><div class="opt-sub">1 : ${r.rr}</div></td>
+    <td class="so-go"><div class="opt-place"><input type="number" min="1" max="100" step="1" value="${n}" data-so-lots="${esc(r.id)}" aria-label="Lots of ${esc(con(k))}"${off ? ' disabled' : ''}>
+      <button type="button" class="btn opt-buy" data-so-place="${esc(r.id)}"${off ? ' disabled' : ''} title="${esc(why || 'A market order in Paper Trading 2 at the live price, squared off at 15:20. The stop and target are worked out again from the stock price at that moment.')}">${SBUSY.has(r.id) ? 'Placing…' : 'Place BUY'}</button></div>
+      <div class="so-warn" data-so-warn="${esc(r.id)}">${esc(m.warn.join('. '))}</div>${SMSG[r.id] ? `<div class="opt-msg error">${esc(SMSG[r.id])}</div>` : ''}</td></tr>`;
+}
+function soBody() {
+  const rows = soRows(), shown = rows.filter((r) => r.status !== 'no_options'), none = rows.filter((r) => r.status === 'no_options');
+  const order = (r) => (r.placed ? 0 : r.status === 'ok' ? 1 : 2);
+  shown.sort((a, b) => order(a) - order(b));
+  $('soBody').innerHTML = (shown.length ? `<div class="opt-sec opt-tbl so-tbl"><table><thead><tr><th>Stock</th><th>Do this</th><th class="n">Premium</th><th class="n">Stop loss</th><th class="n">Target</th>
+      <th class="n">You pay</th><th class="n">Loss at stop<br>gain at target</th><th>Lots · place in Paper Trading 2</th></tr></thead>
+      <tbody>${shown.map(soRow).join('')}</tbody></table></div>` : '')
+    + (none.length ? `<div class="opt-sec opt-sub so-left">No options on NSE (stocks only): ${esc(none.map((r) => r.symbol).join(', '))}.</div>` : '');
+}
+function soHow() {
+  const c = SO.config;
+  $('soHow').innerHTML = `<ul><li><b>Which option</b>: a BUY on the Stocks tab means the stock should rise, so its <b>call</b> is bought; a SELL means it should fall, so its <b>put</b> is bought.
+      Always the strike nearest the stock price (at the money), of the nearest expiry (the next one after 14:00 on expiry day). The option is bought, never written: the most it can lose is the premium paid.</li>
+    <li><b>Stop loss and target</b> are the stock's own percentages, from the stock price now. The premiums shown are what the option would be worth with the stock there
+      (Black-Scholes on the volatility of the option's own price; time decay not counted). They are worked out again from the live price when you place the trade.</li>
+    <li><b>Lots</b>: as many as keep the loss at the stop within ${c.risk_per_trade_pct}% of the Paper Trading 2 account and the cost within its free cash, at least one. You can change it before placing.</li>
+    <li><b>Not placed</b> once the stock has passed the recommendation's stop loss or reached its target, as on the Stocks tab. Stocks without options on NSE are only named.</li>
+    <li><b>Placing</b> sends a MIS market order to <b>Paper Trading 2</b> (stop and target on the premium, squared off at 15:20), once per recommendation. It uses that wallet and shows in its
+      Positions, Orders and Trades, and on the Options page. No real option order is ever sent from here.</li>
+    <li><b>Saved</b>: each list's option trades are kept in the <a href="{% url 'paper_trading:claude_orders_history' %}?category=options">Claude Orders history</a> under Options, with how the placed ones ended, and replayed as one lot each in its P&amp;L calendar.
+      The prices are refreshed every ${SO.price_seconds} seconds while this tab is open.</li></ul>`;
+}
+$('soBody').addEventListener('input', (e) => {
+  const id = e.target.dataset.soLots, r = id && soRows().find((x) => x.id === id), n = Math.floor(Number(e.target.value));
+  if (!r || !(n >= 1)) return;
+  SEDIT[id] = n;
+  const m = soMoney(r, n), set = (a, v) => { const el = document.querySelector(`[data-so-${a}="${CSS.escape(id)}"]`); if (el) el.textContent = v; };
+  set('pay', m.pay); set('loss', m.loss); set('gain', m.gain); set('warn', m.warn.join('. '));
+});
+$('soBody').addEventListener('focusout', () => setTimeout(() => { if (!document.activeElement || !document.activeElement.closest('#soBody')) { SIG.so = null; stocksRender(); } }, 0));
+$('soBody').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-so-place]'), id = b && b.dataset.soPlace;
+  if (!id || SBUSY.has(id)) return;
+  const n = Number(document.querySelector(`[data-so-lots="${CSS.escape(id)}"]`).value);
+  delete SMSG[id];
+  if (!Number.isInteger(n) || n < 1 || n > 100) { SMSG[id] = 'Lots must be a whole number from 1 to 100.'; SIG.so = null; soBody(); return; }
+  SEDIT[id] = n; SBUSY.add(id); soBody();
+  try {
+    const d = await post(URLS.stocksPlace, { page: PAGE, id, lots: n }), o = d.order;
+    SO = d.state; soSeq++;
+    toast(`Placed in Paper Trading 2: BUY ${lots(o.lots)} ${o.name} at ${px(o.price)}`, 'success');
+    try { new BroadcastChannel('paper-trading-book-2').postMessage({ type: 'changed', at: Date.now() }); } catch (err) { /* old browser */ }
+  } catch (err) { SMSG[id] = err.message; toast(err.message, 'error'); }
+  SBUSY.delete(id); SIG.so = null; stocksRender();
+});
+
+fromHash();
+if (root.dataset.otab !== 'options') { load(); loadStocks(); }    // once, for the badges on the tab
+})();
+</script>

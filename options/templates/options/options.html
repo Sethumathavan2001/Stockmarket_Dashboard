@@ -179,7 +179,7 @@
 
 <div class="wrap">
   <div class="page-head">
-    <div class="title">Option Trading <span class="tag">Live NSE option chain · lots, margin and charges like a real broker · separate wallet</span></div>
+    <div class="title">Option Trading <span class="tag">Live NSE option chain · lots, margin and charges like a real broker · Paper Trading 2 wallet</span></div>
     <div class="head-r">
       <div class="seg mode-seg" id="modeSeg" role="tablist" aria-label="Trading mode">
         <button data-mode="live" title="Today's live NSE prices">Live</button>
@@ -319,6 +319,7 @@
       <div style="display:flex;gap:10px;align-items:flex-end;padding:0 14px 14px;flex-wrap:wrap">
         <div class="field"><label for="addAmt">Add funds (₹)</label><input type="number" id="addAmt" min="1" step="1000" value="100000"></div>
         <button class="btn navy" id="addBtn" type="button">Add funds</button>
+        <span class="hint" id="fundsNote"></span>
       </div>
     </div>
     <div class="note">
@@ -370,12 +371,15 @@ async function api(url, body) {
   const r = await fetch(url, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrf() }, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { const e = new Error(d.error || `Request failed (${r.status})`); e.status = r.status; e.data = d; throw e; }
+  if (body !== undefined && url !== URL_.preview && S.mode !== 'replay') {          // an open Paper Trading 2 page refreshes at once
+    try { new BroadcastChannel('paper-trading-book-2').postMessage({ type: 'changed', at: Date.now() }); } catch (e) { /* old browser */ }
+  }
   return d;
 }
 
 const S = { mode: INITIAL.mode === 'replay' || store.get('mode', 'live') === 'replay' ? 'replay' : 'live',
   symbol: INITIAL.symbol || store.get('symbol', 'NIFTY'), expiry: null, chain: null, state: null, n: +store.get('strikes', 15),
-  greeks: store.get('greeks', '0') === '1', tk: null, side: 'BUY', product: 'NRML', type: 'MARKET', tab: 'pos', scrolled: false };
+  greeks: store.get('greeks', '0') === '1', tk: null, side: 'BUY', product: INITIAL.product, type: 'MARKET', tab: 'pos', scrolled: false };
 
 /* ---------------- underlying / expiry ---------------- */
 async function loadUnderlyings() {
@@ -577,7 +581,9 @@ function renderState() {
   const st = S.state, f = st.funds;
   $('stateTime').textContent = st.mode === 'replay' ? (st.replay && st.replay.date ? 'replay clock ' + st.replay.time : '') : 'updated ' + hm(st.market.now);
   renderReplay();
-  $('tkFunds').textContent = (st.mode === 'replay' ? 'Replay wallet · ' : 'Available ') + inr(f.available);
+  $('tkFunds').textContent = (st.mode === 'replay' ? 'Replay wallet · ' : 'Paper Trading 2 · ') + inr(f.available);
+  $('fundsNote').innerHTML = st.mode === 'replay' ? 'The replay wallet is separate.'
+    : 'Live option orders use the wallet of <a href="{% url 'paper_trading:page2' %}">Paper Trading 2</a>, together with its stock orders. They show there too.';
   const open = st.positions.filter((p) => p.quantity);
   $('cPos').textContent = open.length; $('cOrd').textContent = st.pending.length;
   const net = (k) => open.reduce((a, p) => a + (p[k] || 0), 0);
@@ -627,7 +633,7 @@ function renderState() {
       <td class="num">${pnl(o.realized_pnl - o.charges)}</td></tr>`).join('') + '</tbody>' : '<tbody><tr><td class="empty">No executed orders yet.</td></tr></tbody>';
   // funds
   $('funds').innerHTML = [['Cash balance', inr(f.balance)], ['Margin blocked', inr(f.blocked_margin)], ['Available to trade', inr(f.available)],
-    ['Open P&L (MTM)', pnl(f.unrealized)], ['Account value', inr(f.balance + f.unrealized)]]
+    ['Open P&L (options)', pnl(f.unrealized)], ['Account value', `<span title="Free money, margin and what the open positions cost${st.mode === 'replay' ? '' : ' (stocks too)'}, plus the open option P&L">${inr(f.capital + f.unrealized)}</span>`]]
     .map(([k, v]) => `<div class="fund"><span class="lbl">${k}</span><b>${v}</b></div>`).join('');
   if (S.chain) renderChain();
 }
@@ -719,7 +725,7 @@ function renderMode() {
   if (S.mode !== 'replay') { setPlaying(false); $('rpChartCard').hidden = true; }
   document.querySelector('.page-head .tag').textContent = S.mode === 'replay'
     ? 'Replay a past day · real NSE open / close, estimated in between · separate replay wallet'
-    : 'Live NSE option chain · lots, margin and charges like a real broker · separate wallet';
+    : 'Live NSE option chain · lots, margin and charges like a real broker · Paper Trading 2 wallet';
 }
 function renderReplay() {
   const r = S.state && S.state.replay;

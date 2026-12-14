@@ -100,6 +100,8 @@
     <span class="live-pill" id="livePill">—</span>
   </div>
 
+{% include "paper_trading/_options_tab.html" with opt_page="debate" %}
+<div id="stocksPane" data-pane="stocks" role="tabpanel" aria-labelledby="otabStocks">
   <div class="bar">
     <div class="meta" id="meta"></div>
     <form class="ctrl" id="startForm">
@@ -118,6 +120,7 @@
   <div class="work" id="work" hidden aria-live="polite"></div>
   <div class="notice" id="resultNote" hidden></div>
   <div id="stocks"></div>
+</div>
 </div>
 <div class="toast-box" id="toasts"></div>
 

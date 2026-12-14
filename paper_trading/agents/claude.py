@@ -6,6 +6,8 @@ Two ways to run them:
     Judge. Needs ANTHROPIC_API_KEY.
   - from Claude Code (/agent-orders): Claude writes the four answers into a JSON file and
     `python manage.py agent_orders decide FILE` checks them with the same accept_* functions.
+The NIFTY options run (option_orders.py; /option-orders, `agent_orders ... --options`) uses the same four agents with
+the OPTIONS note added, and its Judge also gives option_style: whether buying or selling an option fits the view better.
 """
 import json
 import logging
@@ -65,9 +67,31 @@ stronger and attack it: find flawed logic, ignored evidence, or overconfidence.
 Output per stock: {stronger_side: BULL | BEAR | NEITHER, challenges: [], does_case_survive: bool}."""
 
 
-def judge_system(c=None):
+OPTIONS = """
+
+THIS RUN IS FOR NIFTY OPTIONS (the Options tab of the Claude Orders pages): only NIFTY is debated. BUY = NIFTY goes up,
+SELL = it goes down, NO_TRADE = no option trade. After the Judge, the Entry/Exit Planner builds both ways to trade the
+view from the option chain; the Risk Manager sizes each in lots on the Paper Trading 2 account (the same risk
+rules) and the Exposure agent checks its open option positions:
+  option buying: buy the at-the-money call (up) or put (down). It needs NIFTY to move soon - time decay works against
+    it - and it can lose at most the premium. The planner allows it only with a clear path to a 1:2 target on the NIFTY
+    level (on a range-bound day the VWAP, the day's high and low and the swings stand in the way too). It suits
+    trending and breakout days and an IV that is not already high.
+  option selling: write the out-of-the-money put (up) or call (down) at the open-interest wall, or the first strike
+    beyond the money. It needs no clear path: it earns when NIFTY merely stays on its side of the strike until 15:20.
+    It blocks margin and loses fast if NIFTY runs through the strike. Its stop is the break of the strike or the plan's
+    stop, whichever is nearer, its target the first level in the way; the planner refuses it when the gain there is too
+    small for the risk. It suits range-bound days, a high or falling IV and the last days before expiry.
+"option_menu" holds those contracts now: the expiry, days to it, lot size and ATM IV, and for each view ("up", "down")
+the contract to buy and the one to write (strike, premium, bid / ask, IV, delta, open interest and its change today)."""
+
+BULL_OPTIONS, BEAR_OPTIONS, DEVIL_OPTIONS = BULL + OPTIONS, BEAR + OPTIONS, DEVIL + OPTIONS
+OPTION_STYLES = ["BUY", "SELL", "NONE"]
+
+
+def judge_system(c=None, options=False):
     c = c or config.cfg()
-    return COMMON + f"""
+    text = COMMON + f"""
 
 You are the JUDGE AGENT, the final decision maker. Weigh the market regime, weighted analyst scores, bull and bear
 arguments and the devil's advocate challenges. Prefer NO TRADE when evidence conflicts or confidence is below
@@ -75,6 +99,14 @@ arguments and the devil's advocate challenges. Prefer NO TRADE when evidence con
 Output per stock: {{decision: BUY | SELL | NO_TRADE, confidence 0-100, summary (2 lines), deciding_factors: [],
 agents_agreeing: [], agents_disagreeing: []}} - agents by id (technical, price_action, volume, options, market,
 news, macro, regime, bull, bear, devil). A BUY or SELL below {c['min_confidence']} confidence is turned into NO_TRADE."""
+    if options:
+        text += OPTIONS + """
+For NIFTY also give option_style: BUY when option buying fits the view better, SELL when option selling does - from
+the regime, the IV and its change today, the days to expiry, the open-interest walls and the room left in the day;
+NONE with NO_TRADE. With option_style SELL the claim is weaker: NIFTY holds above the put strike (BUY) or below the call
+strike (SELL) until 15:20, and confidence is how sure you are of that. Both trades are shown to the user, and yours is
+marked as the Judge's pick."""
+    return text
 
 
 _STR = {"type": "string"}
@@ -105,6 +137,12 @@ DEVIL_TOOL = tools._tool("submit_challenges", "Hand in your challenge for every 
                          {"reviews": {"type": "array", "items": _REVIEW}}, ["reviews"])
 JUDGE_TOOL = tools._tool("submit_decisions", "Hand in the decision for every stock.",
                          {"decisions": {"type": "array", "items": _DECISION}}, ["decisions"])
+_OPTION_DECISION = {**_DECISION, "required": _DECISION["required"] + ["option_style"],
+                    "properties": {**_DECISION["properties"], "option_style": {
+                        "type": "string", "enum": OPTION_STYLES,
+                        "description": "BUY = option buying fits the view better, SELL = option selling does; NONE with NO_TRADE"}}}
+OPTION_JUDGE_TOOL = tools._tool("submit_decisions", "Hand in the decision for NIFTY, with the option style.",
+                                {"decisions": {"type": "array", "items": _OPTION_DECISION}}, ["decisions"])
 
 
 # ---------------------------------------------------------------- checks
@@ -162,9 +200,9 @@ def accept_reviews(data, codes):
     return (out, []) if not errors else (None, errors)
 
 
-def accept_decisions(data, codes):
+def accept_decisions(data, codes, options=False):
     errors = []
-    tools._check(data, JUDGE_TOOL["input_schema"], "", errors)
+    tools._check(data, (OPTION_JUDGE_TOOL if options else JUDGE_TOOL)["input_schema"], "", errors)
     if errors:
         return None, errors
     out = _cover(data["decisions"], codes, "decisions", errors)
@@ -176,6 +214,10 @@ def accept_decisions(data, codes):
             errors.append(f"{code}: keep the summary to two lines (under 400 characters)")
         if d["decision"] != "NO_TRADE" and not d["deciding_factors"]:
             errors.append(f"{code}: a BUY or SELL needs its deciding factors")
+        if options and d["decision"] != "NO_TRADE" and d["option_style"] == "NONE":
+            errors.append(f"{code}: a BUY or SELL needs option_style BUY (option buying) or SELL (option selling)")
+        elif options and d["decision"] == "NO_TRADE":
+            d["option_style"] = "NONE"
     return (out, []) if not errors else (None, errors)
 
 
@@ -190,7 +232,8 @@ def brief(run):
     for s in run["stocks"]:
         if not s.get("debated"):
             continue
-        stocks.append({
+        extra = {"option_menu": s["option_menu"]} if s.get("option_menu") else {}     # the NIFTY options run
+        stocks.append({**extra,
             "company_code": s["code"], "kind": s.get("kind", "stock"), "name": s.get("name"), "sector": s.get("sector"),
             "price": s.get("price"),
             "change_pct": s.get("change_pct"), "vwap": s.get("vwap"), "live_page": s.get("why"),
@@ -312,11 +355,13 @@ def ask(job, lock, who, system, text, tool, accept, max_turns=4):
     raise agent.AgentError(f"{who} did not hand in an acceptable answer after {max_turns} tries.")
 
 
-def run_api(run, job, lock, stage):
-    """Bull and Bear side by side, then the Devil's Advocate, then the Judge. Returns ({bull, bear, devil, judge}, cost)."""
+def run_api(run, job, lock, stage, options=False):
+    """Bull and Bear side by side, then the Devil's Advocate, then the Judge. Returns ({bull, bear, devil, judge}, cost).
+    options=True: the NIFTY options run - the OPTIONS note in every prompt and the Judge's option_style."""
     b = brief(run)
     codes = [s["company_code"] for s in b["stocks"]]
     out, costs, errors = {}, [], []
+    bull, bear, devil = (BULL_OPTIONS, BEAR_OPTIONS, DEVIL_OPTIONS) if options else (BULL, BEAR, DEVIL)
 
     def side(key, system, prompt, tool):
         try:
@@ -327,8 +372,8 @@ def run_api(run, job, lock, stage):
             errors.append(exc)
 
     stage("The Bullish and Bearish agents are building their cases")
-    threads = [threading.Thread(target=side, args=("bull", BULL, bull_prompt(b), BULL_TOOL), daemon=True),
-               threading.Thread(target=side, args=("bear", BEAR, bear_prompt(b), BEAR_TOOL), daemon=True)]
+    threads = [threading.Thread(target=side, args=("bull", bull, bull_prompt(b), BULL_TOOL), daemon=True),
+               threading.Thread(target=side, args=("bear", bear, bear_prompt(b), BEAR_TOOL), daemon=True)]
     for t in threads:
         t.start()
     for t in threads:
@@ -336,23 +381,24 @@ def run_api(run, job, lock, stage):
     if errors:
         raise errors[0]
     stage("The Devil's Advocate is attacking the stronger side")
-    out["devil"], cost = ask(job, lock, config.NAMES["devil"], DEVIL, devil_prompt(b, out["bull"], out["bear"]), DEVIL_TOOL,
+    out["devil"], cost = ask(job, lock, config.NAMES["devil"], devil, devil_prompt(b, out["bull"], out["bear"]), DEVIL_TOOL,
                              lambda d: accept_reviews(d, codes))
     costs.append(cost)
     stage("The Judge is deciding")
-    out["judge"], cost = ask(job, lock, config.NAMES["judge"], judge_system(), judge_prompt(b, out["bull"], out["bear"], out["devil"]),
-                             JUDGE_TOOL, lambda d: accept_decisions(d, codes))
+    out["judge"], cost = ask(job, lock, config.NAMES["judge"], judge_system(options=options),
+                             judge_prompt(b, out["bull"], out["bear"], out["devil"]),
+                             OPTION_JUDGE_TOOL if options else JUDGE_TOOL, lambda d: accept_decisions(d, codes, options))
     costs.append(cost)
     return out, round(sum(costs), 4)
 
 
-def accept_all(data, codes):
+def accept_all(data, codes, options=False):
     """The chat path: {"bull": {"cases": [...]}, "bear": {...}, "devil": {"reviews": [...]}, "judge": {"decisions": [...]}}."""
     out, errors = {}, []
     if not isinstance(data, dict):
         return None, ["the file must hold a JSON object with bull, bear, devil and judge"]
     for key, fn in (("bull", lambda d: accept_cases(d, codes, "bull")), ("bear", lambda d: accept_cases(d, codes, "bear")),
-                    ("devil", lambda d: accept_reviews(d, codes)), ("judge", lambda d: accept_decisions(d, codes))):
+                    ("devil", lambda d: accept_reviews(d, codes)), ("judge", lambda d: accept_decisions(d, codes, options))):
         if key not in data:
             errors.append(f"{key}: missing")
             continue

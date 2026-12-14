@@ -14,18 +14,21 @@ Watcher (live: monitor.py every 15 s; replay: every 5-minute step of the clock) 
         at stop loss / target (on the premium), squares off MIS at 15:20, and settles expired contracts
         at their intrinsic value against the underlying's closing price.
 
-Two accounts with separate wallets: "options:1" (live NSE prices, LiveMarket) and "options:replay"
-(a past day on a replay clock, ReplayMarket - prices from options/history.py).
+Two accounts: "options:1" (live NSE prices, LiveMarket) has no money of its own - its orders use the wallet of
+Paper Trading 2 (WALLET_BOOK), where they also show next to the stock orders; "options:replay" (a past day on a
+replay clock, ReplayMarket - prices from options/history.py) has a separate wallet, OptionAccount.balance.
 """
 import logging
 import threading
+from contextlib import contextmanager
 from datetime import datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from functools import wraps
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
 
+from paper_trading import services as paper
 from prediction.market_time import IST, get_market_status
 
 from . import chain as ch
@@ -36,9 +39,10 @@ from .models import CE, MIS, NRML, PE, OptionAccount, OptionOrder, OptionPositio
 logger = logging.getLogger(__name__)
 
 D = Decimal
-PAISE, TICK, CRORE = D("0.01"), D("0.05"), D("10000000")
+PAISE, TICK, CRORE, FOUR = D("0.01"), D("0.05"), D("10000000"), D("0.0001")
 OWNER, REPLAY_OWNER = "options:1", "options:replay"
-START_BALANCE = D("500000")
+WALLET_BOOK = 2                     # the live orders use Paper Trading 2's wallet
+START_BALANCE = D("500000")         # the replay wallet
 MAX_LOTS = 100
 SQUAREOFF = time(15, 20)
 DATA_ERRORS = (ch.ChainError, hist.HistoryError)
@@ -161,8 +165,13 @@ def market_for(account):
 # ---------------------------------------------------------------- account
 def get_account(replay=False):
     acct, _ = OptionAccount.objects.get_or_create(owner_key=REPLAY_OWNER if replay else OWNER,
-                                                  defaults={"balance": START_BALANCE})
+                                                  defaults={"balance": START_BALANCE if replay else D("0")})
     return acct
+
+
+def wallet(account):
+    """The Paper Trading 2 account whose money the live option orders use; None for replay (its own balance)."""
+    return paper.get_account(WALLET_BOOK) if account.owner_key == OWNER else None
 
 
 def blocked_margin(account):
@@ -170,7 +179,47 @@ def blocked_margin(account):
 
 
 def available(account):
-    return account.balance - blocked_margin(account)
+    """Money free for the next order. Paper Trading 2's balance already is: blocked money leaves it (see _move)."""
+    w = wallet(account)
+    return w.balance if w else account.balance - blocked_margin(account)
+
+
+def cash(account):
+    """The free money plus the margin blocked for written options."""
+    return available(account) + blocked_margin(account)
+
+
+def held(account):
+    """The wallet's money in the open positions, at cost: the premium paid for bought options; for written ones the
+    margin less the premium received (that is in the wallet already)."""
+    return sum((p.avg_price * p.quantity + p.blocked_margin for p in account.positions.exclude(quantity=0)), D("0"))
+
+
+def capital(account):
+    """The whole wallet at cost - with Paper Trading 2's stock positions for the live account."""
+    w = wallet(account)
+    return paper.capital(w) if w else available(account) + held(account)
+
+
+@contextmanager
+def booking():
+    """Around everything that moves money. Stock orders and option orders share a wallet, so both hold the stock
+    side's ORDER_LOCK - taken before the transaction and released after its commit, as execute_order does."""
+    with paper.ORDER_LOCK, transaction.atomic():
+        yield
+
+
+def _move(account, amount, margin=D("0")):
+    """Book `amount` into the wallet (negative: out of it); `margin` is what this fill blocks (negative: releases).
+    Returns the wallet's balance after. The caller is inside booking()."""
+    w = wallet(account)
+    if w is None:
+        account.balance += amount                           # its margin sits on the positions only
+        account.save(update_fields=["balance"])
+        return account.balance
+    w.balance += amount - margin
+    w.save(update_fields=["balance"])
+    return w.balance
 
 
 @serialized
@@ -181,8 +230,8 @@ def add_funds(account, raw):
         raise TradeError("Enter an amount in rupees.")
     if not D("1") <= amt <= D("100000000"):
         raise TradeError("Amount must be between ₹1 and ₹10 crore.")
-    account.balance += amt
-    account.save(update_fields=["balance"])
+    with booking():
+        _move(account, amt)
     return account
 
 
@@ -233,7 +282,7 @@ def plan_fill(pos, side, qty, price, spot):
         realized = (price - pos.avg_price) * closing * (1 if q0 > 0 else -1)
         cash += price * closing if q0 > 0 else -price * closing
         if q0 < 0:
-            margin_release = pos.blocked_margin * closing / abs(q0)
+            margin_release = (pos.blocked_margin * closing / abs(q0)).quantize(FOUR, ROUND_HALF_UP)
     if opening:
         if sign > 0:
             cash -= price * opening
@@ -250,11 +299,11 @@ def _check_funds(account, cash, margin_add, chg):
     if need > have:
         raise TradeError(f"Insufficient funds: this order needs ₹{need:,.2f} "
                          f"({'margin ₹%s, ' % f'{margin_add:,.2f}' if margin_add else ''}charges ₹{chg['total']:,.2f}) "
-                         f"but ₹{have:,.2f} is available.")
+                         f"but ₹{have:,.2f} is available{' in Paper Trading 2' if account.owner_key == OWNER else ''}.")
 
 
 def _apply(account, o, price, spot, when, reason=""):
-    """Fill order `o` at `price`: position, wallet, margin, charges. Caller holds LOCK, inside a transaction."""
+    """Fill order `o` at `price`: position, wallet, margin, charges. Caller holds LOCK, inside booking()."""
     pos = _position(account, o)
     closing, opening, cash, m_add, m_rel, realized, chg = plan_fill(pos, o.side, o.quantity, price, spot)
     if opening:                                             # closing an existing position is never refused
@@ -281,14 +330,12 @@ def _apply(account, o, price, spot, when, reason=""):
         pos.stop_loss = o.stop_loss if o.stop_loss is not None else pos.stop_loss
         pos.target = o.target if o.target is not None else pos.target
     pos.save()
-    account.balance += cash - chg["total"]
-    account.save(update_fields=["balance"])
+    o.balance_after = _move(account, cash - chg["total"], m_add - m_rel)
     o.status, o.price, o.filled_at = OptionOrder.COMPLETE, price, when
     o.market_time = o.market_time or when
     o.underlying_price = q2(spot) if spot else None
     o.realized_pnl, o.charges = q2(realized), chg["total"]
     o.charges_detail = {k: float(v) for k, v in chg.items()}
-    o.balance_after = account.balance
     o.reason = o.reason or reason
     o.save()
     return o, pos
@@ -321,7 +368,8 @@ def _virtual(o):
 
 @serialized
 def place_order(account, *, symbol, expiry, strike, option_type, side, lots, product=NRML, order_type="MARKET",
-                limit_price=None, stop_loss=None, target=None, now=None, mkt=None):
+                limit_price=None, stop_loss=None, target=None, message="", now=None, mkt=None):
+    """message: a note kept with a market order (who sent it); a waiting limit order says what it waits for instead."""
     mkt = mkt or market_for(account)
     now = now or mkt.now()
     side, product, order_type = str(side).upper(), str(product).upper(), str(order_type).upper()
@@ -351,7 +399,7 @@ def place_order(account, *, symbol, expiry, strike, option_type, side, lots, pro
     sl, tgt = _parse_level(stop_loss, "Stop loss"), _parse_level(target, "Target")
     o = OptionOrder(account=account, symbol=symbol, expiry=expiry, strike=D(str(strike)), option_type=option_type,
                     product=product, side=side, quantity=lots * lot, lot_size=lot, order_type=order_type,
-                    stop_loss=sl, target=tgt, market_time=now)
+                    stop_loss=sl, target=tgt, message=message[:300], market_time=now)
     if order_type == OptionOrder.MARKET and not is_open:
         raise TradeError("The market is closed - market orders can't be placed. Place a LIMIT order instead; it "
                          "waits for the market to open (like an AMO).")
@@ -377,7 +425,7 @@ def place_order(account, *, symbol, expiry, strike, option_type, side, lots, pro
         if opening:
             _check_funds(account, cash, m_add, chg)
 
-    with transaction.atomic():
+    with booking():
         o.save()
         if order_type == OptionOrder.MARKET:
             px = fill_price(side, q)
@@ -455,7 +503,7 @@ def exit_position(account, position_id, reason="", now=None, quote=None, mkt=Non
     o = OptionOrder(account=account, symbol=pos.symbol, expiry=pos.expiry, strike=pos.strike,
                     option_type=pos.option_type, product=pos.product, side=side, quantity=abs(pos.quantity),
                     lot_size=pos.lot_size, reason=reason, market_time=now)
-    with transaction.atomic():
+    with booking():
         o.save()
         return _apply(account, o, px, spot, now, reason=reason)[0]
 
@@ -510,7 +558,7 @@ def process_pending(account, now=None, mkt=None):
         px = _marketable(o.side, qs[0], o.limit_price)
         if not px:
             continue
-        with LOCK, transaction.atomic():
+        with LOCK, booking():
             o.refresh_from_db()
             if o.status != OptionOrder.PENDING:
                 continue
@@ -593,9 +641,8 @@ def settle_expired(account, now=None, price_of=None, mkt=None):
         else:
             chg = {k_: D("0") for k_ in ("brokerage", "stt", "exchange", "sebi", "stamp", "gst", "total")}
         realized = (intrinsic - pos.avg_price) * qty * (1 if long_ else -1)
-        cash = value if long_ else -value
         when = ch.expiry_dt(pos.expiry)
-        with transaction.atomic():
+        with booking():
             o = OptionOrder.objects.create(
                 account=account, symbol=pos.symbol, expiry=pos.expiry, strike=pos.strike, option_type=pos.option_type,
                 product=pos.product, side="SELL" if long_ else "BUY", quantity=qty, lot_size=pos.lot_size,
@@ -604,9 +651,7 @@ def settle_expired(account, now=None, price_of=None, mkt=None):
                 reason="expiry", filled_at=when, market_time=when,
                 message=(f"{'Exercised' if long_ else 'Assigned'} at ₹{intrinsic} (underlying closed ₹{spot:,.2f})"
                          if intrinsic > 0 else f"Expired worthless (underlying closed ₹{spot:,.2f})"))
-            account.balance += cash - chg["total"]
-            account.save(update_fields=["balance"])
-            o.balance_after = account.balance
+            o.balance_after = _move(account, (value if long_ else -value) - chg["total"], -pos.blocked_margin)
             o.save(update_fields=["balance_after"])
             pos.realized_pnl += realized
             pos.quantity, pos.avg_price, pos.blocked_margin, pos.stop_loss, pos.target = 0, D("0"), D("0"), None, None
@@ -709,7 +754,7 @@ def serialize_order(o):
             "lots": o.quantity // o.lot_size if o.lot_size else None, "lot_size": o.lot_size,
             "order_type": o.order_type, "limit_price": _f(o.limit_price), "status": o.status, "price": _f(o.price),
             "underlying_price": _f(o.underlying_price), "realized_pnl": _f(o.realized_pnl), "charges": _f(o.charges),
-            "charges_detail": o.charges_detail, "reason": o.reason, "message": o.message,
+            "charges_detail": o.charges_detail, "balance_after": _f(o.balance_after), "reason": o.reason, "message": o.message,
             "stop_loss": _f(o.stop_loss), "target": _f(o.target),
             "created_at": to_ist(placed).isoformat(), "filled_at": to_ist(o.filled_at).isoformat() if o.filled_at else None}
 
@@ -767,7 +812,7 @@ def snapshot(account, now=None, mkt=None):
         })
     filled_today = today.filter(status=OptionOrder.COMPLETE)
     pending = account.orders.filter(status=OptionOrder.PENDING)
-    blocked = blocked_margin(account)
+    free, blocked = available(account), blocked_margin(account)
     unrealized = sum(p["mtm"] for p in positions if p["quantity"])
     history = account.orders.filter(status=OptionOrder.COMPLETE).order_by("-filled_at", "-id")[:300]
     if mkt.replay:
@@ -776,8 +821,8 @@ def snapshot(account, now=None, mkt=None):
                         "first_day": hist.FIRST_DAY.isoformat(), "busy": _replay_busy(account)}
     return {
         "mode": "replay" if mkt.replay else "live",
-        "funds": {"balance": float(account.balance), "blocked_margin": float(blocked),
-                  "available": float(account.balance - blocked), "unrealized": unrealized,
+        "funds": {"balance": float(free + blocked), "blocked_margin": float(blocked),
+                  "available": float(free), "capital": float(capital(account)), "unrealized": unrealized,
                   "realized_today": float(sum((o.realized_pnl for o in filled_today), D("0"))),
                   "charges_today": float(sum((o.charges for o in filled_today), D("0"))),
                   "start_balance": float(START_BALANCE)},
@@ -788,6 +833,71 @@ def snapshot(account, now=None, mkt=None):
         "market": {"status": mkt.status(now) if now else "CLOSED", "open": bool(now) and mkt.is_open(now),
                    "now": (now or now_ist()).isoformat(), "squareoff": SQUAREOFF.strftime("%H:%M")},
         "replay": replay_clock,
+    }
+
+
+# ---------------------------------------------------------------- what Paper Trading 2 shows of the live orders
+def totals(account):
+    """Every option trade so far in the wallet's terms: the money blocked in open positions (premium paid, margin) and
+    the realized P&L after charges."""
+    blocked = sum((p.blocked_margin + max(p.avg_price * p.quantity, D("0")) for p in account.positions.exclude(quantity=0)),
+                  D("0"))
+    s = account.orders.filter(status=OptionOrder.COMPLETE).aggregate(pnl=Sum("realized_pnl"), fees=Sum("charges"))
+    return {"blocked": blocked, "realized": (s["pnl"] or D("0")) - (s["fees"] or D("0"))}
+
+
+def trade_log(account, limit=200):
+    """Filled orders paired into trades the way a position nets them (average price): one row for every exit, after the
+    charges of both sides, and one for what is still open. The rows look like paper_trading.services.trade_log's, with
+    the id of the order that opened the position ("entry_order")."""
+    book, rows = {}, []
+    ids = {(p.symbol, p.expiry, p.strike, p.option_type, p.product): p.pk for p in account.positions.all()}
+    for o in account.orders.filter(status=OptionOrder.COMPLETE).order_by("filled_at", "id"):
+        key = (o.symbol, o.expiry, o.strike, o.option_type, o.product)
+        st = book.setdefault(key, {"q": 0, "avg": D("0"), "fees": D("0"), "start": None, "order": None, "name": o.name})
+        when, sign, q0 = to_ist(o.filled_at), 1 if o.side == "BUY" else -1, st["q"]
+        closing = min(o.quantity, abs(q0)) if q0 and (q0 > 0) != (sign > 0) else 0
+        if closing:
+            entry_fees = st["fees"] * closing / abs(q0)
+            fees = entry_fees + o.charges * closing / o.quantity
+            net = (o.price - st["avg"]) * closing * (1 if q0 > 0 else -1) - fees
+            rows.append({"company": st["name"], "symbol": o.symbol, "product": o.product, "side": "LONG" if q0 > 0 else "SHORT",
+                         "quantity": closing, "entry_time": st["start"].isoformat(), "entry_price": float(st["avg"]),
+                         "exit_time": when.isoformat(), "exit_price": float(o.price), "pnl": float(q2(net)), "fees": float(q2(fees)),
+                         "pnl_pct": float(net / (st["avg"] * closing) * 100) if st["avg"] else 0.0,
+                         "minutes": round((when - st["start"]).total_seconds() / 60),
+                         "exit_reason": o.reason if o.reason not in ("", "limit") else "manual", "exit_type": o.order_type,
+                         "status": "CLOSED", "position_id": ids.get(key), "entry_order": st["order"]})
+            st["fees"] -= entry_fees
+            st["q"] += sign * closing
+        opening = o.quantity - closing
+        if opening:
+            if st["q"] == 0:
+                st.update(avg=D("0"), fees=D("0"), start=when, order=o.pk)
+            st["avg"] = (st["avg"] * abs(st["q"]) + o.price * opening) / (abs(st["q"]) + opening)
+            st["fees"] += o.charges * opening / o.quantity
+            st["q"] += sign * opening
+    still = [{"company": st["name"], "symbol": key[0], "product": key[4], "side": "LONG" if st["q"] > 0 else "SHORT",
+              "quantity": abs(st["q"]), "entry_time": st["start"].isoformat(), "entry_price": float(st["avg"]),
+              "exit_time": None, "exit_price": None, "pnl": None, "fees": float(q2(st["fees"])), "pnl_pct": None,
+              "minutes": None, "exit_reason": None, "exit_type": None, "status": "OPEN", "position_id": ids.get(key),
+              "entry_order": st["order"]}
+             for key, st in book.items() if st["q"]]
+    return (still + sorted(rows, key=lambda r: r["exit_time"], reverse=True))[:limit]
+
+
+def book_view(account, limit=50):
+    """The option positions, orders and trades on the Paper Trading 2 page. From the database only, so that page never
+    waits for NSE: it reads the prices of open positions from /api/options/state/."""
+    filled = account.orders.filter(status=OptionOrder.COMPLETE).order_by("-filled_at", "-id")[:limit]
+    return {
+        "positions": [{"id": p.pk, "name": p.name, "symbol": p.symbol, "product": p.product, "quantity": p.quantity,
+                       "lots": abs(p.quantity) // p.lot_size if p.lot_size else None, "avg_price": float(p.avg_price),
+                       "blocked_margin": float(p.blocked_margin), "stop_loss": _f(p.stop_loss), "target_price": _f(p.target)}
+                      for p in account.positions.exclude(quantity=0).order_by("expiry", "symbol", "strike")],
+        "orders": [serialize_order(o) for o in filled],
+        "limit_orders": [serialize_order(o) for o in account.orders.filter(order_type=OptionOrder.LIMIT)[:limit]],
+        "trades": trade_log(account),
     }
 
 

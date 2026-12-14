@@ -31,6 +31,20 @@ def price(spot, strike, t, iv_pct, option_type, r=RATE):
     return strike * math.exp(-r * t) * _cdf(-d2) - spot * _cdf(-d1)
 
 
+def implied_iv(spot, strike, t, premium, option_type, r=RATE):
+    """The IV (%) at which price() gives this premium; None when no IV does (expired, or at / under the intrinsic value)."""
+    if not premium or t <= 0 or spot <= 0 or strike <= 0:
+        return None
+    at = lambda iv: price(spot, strike, t, iv, option_type, r)
+    lo, hi = 0.5, 500.0
+    if not at(lo) < premium < at(hi):
+        return None
+    for _ in range(50):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if at(mid) < premium else (lo, mid)
+    return (lo + hi) / 2
+
+
 def greeks(spot, strike, t, iv_pct, option_type, r=RATE):
     """delta, gamma, theta (per day), vega (per 1 IV point). None values when IV / spot are missing."""
     sigma = (iv_pct or 0) / 100

@@ -1,11 +1,23 @@
 <style>
   /* ---------- Claude Agent Orders: the agents' panel ---------- */
   .agents{ margin-top:16px; border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); background:#fff; }
-  .ag-head{ display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:12px 16px; border-bottom:1px solid var(--border); }
-  .ag-head .t{ font-size:14px; font-weight:700; display:flex; align-items:center; gap:8px; }
-  .ag-head .t i{ width:22px; height:22px; border-radius:6px; background:var(--claude); color:#fff; font-style:normal; font-size:12px; font-weight:800; display:inline-flex; align-items:center; justify-content:center; }
-  .ag-head .co{ font-size:12px; color:var(--text-muted); flex:1 1 260px; }
-  .ag-ctrl{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .ag-head{ display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:12px 16px; cursor:pointer; }
+  .ag-head:hover{ background:var(--panel); border-radius:var(--radius); }
+  .ag-open{ display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; flex:1 1 360px; background:none; border:0; padding:0; font:inherit; color:inherit; text-align:left; cursor:pointer; }
+  .ag-open:focus-visible{ outline:2px solid var(--claude); outline-offset:4px; border-radius:6px; }
+  .ag-more{ font-size:12px; font-weight:600; color:#2457c5; white-space:nowrap; }
+  .ag-open:hover .ag-more{ text-decoration:underline; }
+  .ag-head .t, .ag-pop-head .t{ font-size:14px; font-weight:700; display:flex; align-items:center; gap:8px; }
+  .ag-head .t i, .ag-pop-head .t i{ width:22px; height:22px; border-radius:6px; background:var(--claude); color:#fff; font-style:normal; font-size:12px; font-weight:800; display:inline-flex; align-items:center; justify-content:center; }
+  .ag-head .co, .ag-pop-head .co{ font-size:12px; color:var(--text-muted); flex:1 1 260px; }
+  .ag-ctrl{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; cursor:auto; }
+  /* the details open as a popup over the page; z-index under the toasts (50) so their messages stay visible */
+  .ag-pop{ position:fixed; inset:0; z-index:45; background:rgba(11,37,69,.45); display:flex; align-items:center; justify-content:center; padding:16px; }
+  .ag-pop[hidden]{ display:none; }
+  .ag-pop-box{ width:min(1180px,100%); max-height:calc(100vh - 32px); display:flex; flex-direction:column; background:#fff; border-radius:12px; box-shadow:0 20px 50px rgba(11,37,69,.3); overflow:hidden; }
+  .ag-pop-head{ display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:12px 16px; border-bottom:1px solid var(--border); }
+  .ag-x{ margin-left:auto; border:1px solid var(--border); background:#fff; border-radius:8px; width:32px; height:32px; font-size:18px; line-height:1; cursor:pointer; color:var(--text-muted); }
+  .ag-pop-body{ overflow-y:auto; }
   .ag-ctrl input{ border:1px solid var(--border); border-radius:8px; padding:6px 8px; font:inherit; font-size:13px; }
   .ag-ctrl #agCount{ width:64px; } .ag-ctrl #agCodes{ width:210px; }
   .ag-ctrl .btn.claude{ background:var(--claude); }
@@ -50,17 +62,28 @@
   .linkbtn{ background:none; border:0; color:#2457c5; cursor:pointer; padding:0; font:inherit; font-size:12px; }
 </style>
 <div class="agents" id="agentsBox">
-  <div class="ag-head">
-    <span class="t"><i>A</i>The agents</span>
-    <span class="co" id="agInfo"></span>
+  <div class="ag-head" id="agHead" title="Click to see every agent's details">
+    <button class="ag-open" id="agOpen" type="button" aria-haspopup="dialog" aria-controls="agPop">
+      <span class="t"><i>A</i>The agents</span>
+      <span class="co" id="agInfo"></span>
+      <span class="ag-more">Details ▸</span>
+    </button>
     <div class="ag-ctrl">
       <label class="ag-muted" for="agCount">Stocks</label><input type="number" id="agCount" min="1" max="12" value="8">
       <input type="text" id="agCodes" placeholder="Optional: codes, e.g. HDFCLIFE, TCS" aria-label="Stocks to analyse (optional)">
       <button class="btn" id="agAnalyse" type="button" title="Run the 16 code agents now: gatekeepers, regime and the seven analysts (about a minute). No orders - the Claude agents decide.">Run analysts</button>
       <button class="btn claude" id="agAll" type="button" title="Run all 20 agents: the code agents, then the Bull, Bear, Devil's Advocate and Judge through the Anthropic API, then the planner, risk manager and exposure check - and publish the orders below.">Run all 20 agents</button>
-      <button class="btn ghost" id="agReview" type="button" title="Score today's journal on the candles and suggest new analyst weights (runs by itself after 15:35)">Review day</button>
+      <button class="btn ghost" id="agReview" type="button" title="Score today's journal on the candles and suggest new analyst weights (runs by itself after 15:35; a day the server was off for is reviewed when it next runs)">Review day</button>
     </div>
   </div>
+  <div class="ag-pop" id="agPop" hidden>
+  <div class="ag-pop-box" role="dialog" aria-modal="true" aria-labelledby="agPopTitle">
+  <div class="ag-pop-head">
+    <span class="t" id="agPopTitle"><i>A</i>The agents</span>
+    <span class="co" id="agPopInfo"></span>
+    <button class="ag-x" id="agPopClose" type="button" aria-label="Close" title="Close (Esc)">×</button>
+  </div>
+  <div class="ag-pop-body">
   <div class="ag-sec ag-job" id="agJob"></div>
   <div class="ag-sec"><div class="ag-flow" id="agFlow"></div></div>
   <div class="ag-sec" id="agMarket"></div>
@@ -80,6 +103,7 @@
     <div><h4>Analyst weights by regime <span class="ag-muted">- suggestions need your approval</span></h4><div id="agWeights"></div></div>
     <div><h4>Performance review</h4><div id="agReviewBox"></div></div>
   </div></div>
+  </div></div></div>
 </div>
 <script>
 window.AgentsPanel = (() => {
@@ -110,8 +134,11 @@ function keepOpen(box, fn) {
 
 function renderHead() {
   const J = A.job || {}, run = A.run;
-  $('agInfo').textContent = (A.has_key ? `Claude agents: ${A.model} via the API.` : 'No ANTHROPIC_API_KEY in .env: run the analysts here, then type /agent-orders in Claude Code for the Claude agents.')
+  const info = (A.has_key ? `Claude agents: ${A.model} via the API.` : 'No ANTHROPIC_API_KEY in .env: run the analysts here, then type /agent-orders in Claude Code for the Claude agents.')
     + (run ? ` Last run ${run.id.slice(9, 11)}:${run.id.slice(11, 13)} - ${run.status === 'decided' ? `decided by ${(run.claude || {}).by || '?'}, ${run.orders} order(s)` : 'analysed, waiting for the Claude agents'}.` : '');
+  $('agPopInfo').textContent = info;
+  /* the job box is in the popup, so the line on the page says when a job is running or failed */
+  $('agInfo').textContent = info + (J.running ? ` Working${J.stage ? ': ' + J.stage : '...'}` : (J.error ? ' Last job failed - see Details.' : ''));
   $('agAnalyse').disabled = !!J.running;
   $('agAll').disabled = !!J.running || !A.has_key;
   $('agReview').disabled = !!J.running;
@@ -136,6 +163,19 @@ function renderFlow() {
     `<span>${H.esc(a.name)}<span class="ag-tag ${a.engine}">${a.engine === 'claude' ? 'Claude' : 'code'}</span>${a.can_veto ? '<span class="ag-tag veto">veto</span>' : ''}${status[a.id] ? `<br><span class="ag-muted">${H.esc(status[a.id])}</span>` : ''}</span>`).join('') + '</div>').join('');
 }
 
+/* the Live page's lists the run picked its stocks from */
+const liveTags = (code) => (((A.run || {}).live_lists) || []).filter((x) => x.checked.includes(code))
+  .map((x) => `<span class="ag-tag code" title="On the Live page: ${H.esc(x.name)}">${H.esc(x.name.replace('Most active by ', 'Active: '))}</span>`).join('');
+function liveTable(run) {
+  const L = run.live_lists || [];
+  if (!L.length) return '';
+  const pct = (run.config || {}).chase_pct ?? 4;
+  return `<h4 style="margin-top:12px">Stocks from the Live page <span class="ag-muted">- the lists take turns, each giving its best stock; one already ${pct}%+ from its previous close is checked only when nothing else is left</span></h4>
+    <div class="ag-grid" style="grid-template-columns:1fr"><table><thead><tr><th>List</th><th class="num">Stocks on it</th><th class="num">Under ${pct}%</th><th>Checked in this run</th></tr></thead><tbody>`
+    + L.map((x) => `<tr><td>${H.esc(x.name)}</td><td class="num">${x.stocks}</td><td class="num">${x.near}</td><td>${H.esc(x.checked.map((c) => c.replace('.NS', '')).join(', ') || '—')}</td></tr>`).join('')
+    + '</tbody></table></div>';
+}
+
 function renderMarket() {
   const run = A.run;
   if (!run) { $('agMarket').innerHTML = '<span class="ag-muted">No run yet. Press <b>Run analysts</b> - or type <b>/agent-orders</b> in Claude Code to run all twenty agents.</span>'; return; }
@@ -147,7 +187,7 @@ function renderMarket() {
       <div class="ag-box"><h5>FII/DII &amp; Macro Agent <span class="dir ${mac.direction}">${H.esc(mac.direction || '')} ${mac.score ?? ''}</span></h5>${H.esc(mac.summary || '')}${list(mac.evidence)}${list(mac.warnings)}</div>
       <div class="ag-box"><h5>Global Markets Agent <span class="dir ${gl.direction}">${H.esc(gl.direction || '')} ${gl.score ?? ''}</span></h5>${H.esc(gl.summary || '')}${list(gl.evidence)}</div>
       <div class="ag-box"><h5>Today's calendar</h5>${ev ? H.esc(ev) : '<span class="ag-muted">No events today.</span>'}${(m.missing || []).length ? '<br><span class="ag-muted">Not read: ' + H.esc(m.missing.join('; ')) + '</span>' : ''}</div>
-    </div>` + ((run.skipped || []).length ? `<p class="ag-muted">Skipped: ${H.esc(run.skipped.map((s) => s.code + ' (' + s.reason + ')').join(', '))}</p>` : '')
+    </div>` + liveTable(run) + ((run.skipped || []).length ? `<p class="ag-muted">Skipped: ${H.esc(run.skipped.map((s) => s.code + ' (' + s.reason + ')').join(', '))}</p>` : '')
     + ((run.publish_errors || []).length ? `<p class="bad">Publishing failed: ${H.esc(run.publish_errors.join('; '))}</p>` : '');
 }
 
@@ -172,7 +212,7 @@ function stockCard(s) {
   const f = s.final, g = s.gates, reg = s.regime || {}, w = s.weighted || {}, j = s.judge, p = s.plan, rk = s.risk, ex = s.exposure, o = s.order;
   const dec = f ? f.decision : 'PENDING';
   const isIx = s.kind === 'index';
-  const head = `<span class="code">${H.esc(s.code.replace('.NS', '').replace('.IDX', ''))}</span>${isIx ? '<span class="ag-tag code">index</span>' : ''}<span class="ag-muted">${H.esc(s.name || '')}${isIx ? '' : ' · ' + H.esc(s.sector || '')}</span>
+  const head = `<span class="code">${H.esc(s.code.replace('.NS', '').replace('.IDX', ''))}</span>${isIx ? '<span class="ag-tag code">index</span>' : ''}${liveTags(s.code)}<span class="ag-muted">${H.esc(s.name || '')}${isIx ? '' : ' · ' + H.esc(s.sector || '')}</span>
     <span>${H.inr(s.price)} <span class="ag-muted">${H.sp(s.change_pct)}</span></span>
     <span class="dec ${f ? dec : 'NO_TRADE'}">${f ? H.esc(dec) : 'awaiting the Claude agents'}</span>
     ${f && f.vetoed_by ? `<span class="bad">vetoed by ${H.esc(short(f.vetoed_by))}</span>` : ''}
@@ -206,11 +246,11 @@ function renderIndex() {
     return `<tr><td><b>${H.esc(r.name || r.symbol)}</b></td><td><span class="dec ${r.side}">${r.side === 'BUY' ? 'UP' : 'DOWN'}</span> ${H.esc(r.conviction)}</td>
       <td class="num">${num(r.level)}</td><td class="num">${num(r.stop)} <span class="ag-muted">(${num(r.stop_pct)}%)</span></td>
       <td class="num">${num(r.target_1)} / ${num(r.target_2)}</td>
-      <td>${H.esc(k.symbol)} ${H.esc(k.expiry)} ${k.strike} ${H.esc(k.option_type)} @ ${H.inr(k.premium)} <span class="ag-muted">(lot ${k.lot_size}, delta ${k.delta ?? '?'})</span></td>
+      <td>${H.esc(k.symbol)} ${H.esc(k.expiry)} ${k.strike} ${H.esc(k.option_type)} @ ${H.inr(k.premium)} <span class="ag-muted">(lot ${k.lot_size}, delta ${k.delta ?? '?'})<br>Intraday (MIS): squared off at 15:20</span></td>
       <td class="num">${r.lots} lot${r.lots > 1 ? 's' : ''}<br><span class="ag-muted">${H.inr(r.premium_outlay)} · risk ${H.inr(r.risk_amount)}</span></td>
       <td><a href="${H.esc(r.options_url)}">Options page →</a></td></tr>`; }).join('');
   const rest = ixs.filter((s) => !recs.some((r) => r.code === s.code)).map((s) => `${H.esc(s.name)}: ${H.esc(s.final ? (s.final.vetoed_by ? 'stopped by ' + short(s.final.vetoed_by) + ' - ' : '') + (s.final.reason || s.final.decision) : 'awaiting the Claude agents')}`);
-  $('agIndex').innerHTML = `<h4>Index ideas <span class="ag-muted">- traded through index options on the Options page (an index can't go on the stock order list)</span></h4>`
+  $('agIndex').innerHTML = `<h4>Index ideas <span class="ag-muted">- traded through index options on the Options page (an index can't go on the stock order list). NIFTY option buying and selling, with both trades ready to place: the <a href="#options">Options tab</a></span></h4>`
     + (rows ? `<div class="ag-grid" style="grid-template-columns:1fr"><table><thead><tr><th>Index</th><th>View</th><th class="num">Level</th><th class="num">Stop</th><th class="num">Target 1 / 2</th><th>Option</th><th class="num">Size</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="ag-muted">No index idea in this run.</p>')
     + (rest.length ? `<p class="ag-muted">${rest.join('<br>')}</p>` : '');
 }
@@ -220,6 +260,17 @@ function renderStocks() {
   keepOpen($('agStocks'), () => {
     $('agStocks').innerHTML = st.length ? '<h4>Stocks · open one to see every agent</h4>' + st.map(stockCard).join('') : '';
   });
+}
+
+function renderWatch() {
+  const T = A.today || {}, rows = T.watch || [];
+  $('agWatchInfo').textContent = T.runs ? `${T.runs} run${T.runs > 1 ? 's' : ''} decided today, last at ${fmtT(T.last)}` : 'No run decided today';
+  $('agWatch').innerHTML = rows.map((r) => `<tr><td><b>${H.esc(r.code.replace('.NS', '').replace('.IDX', ''))}</b>${r.kind === 'index' ? '<span class="ag-tag code">index</span>' : ''}<br><span class="ag-muted">${H.esc(r.name || '')}</span></td>
+    <td><span class="dec ${r.side}">${r.side}</span></td><td class="num">${num(r.price)}<br><span class="ag-muted">at ${fmtT(r.time)}</span></td>
+    <td>${r.level == null ? '—' : `${num(r.level)}<br><span class="ag-muted">needs a 5-minute close ${r.side === 'BUY' ? 'above' : 'below'}</span>`}</td>
+    <td class="num">${num(r.stop)}</td><td class="num">${r.confidence == null ? '—' : `${r.confidence}%<br><span class="ag-muted">${r.judge === 'NO_TRADE' ? 'no trade' : H.esc(r.judge)}</span>`}</td>
+    <td>${H.esc(short(r.stopped_by))}</td><td>${H.esc(r.reason)}</td></tr>`).join('')
+    || `<tr><td colspan="8" class="empty">${T.runs ? 'Nothing came close to an order today.' : 'Filled after the first run of the day.'}</td></tr>`;
 }
 
 function renderEvents() {
@@ -263,6 +314,7 @@ function render(state, helpers) {
   renderHead();
   if (changed('flow', [run && run.id, run && run.status, (A.registry || []).length])) renderFlow();
   if (changed('run', [run && run.id, run && run.status, run && run.finished, run && run.publish_errors])) { renderMarket(); renderIndex(); renderStocks(); }
+  if (changed('today', A.today)) renderWatch();
   if (changed('events', A.events)) renderEvents();
   if (changed('weights', [A.weights, A.suggestions, A.weight_history])) renderWeights();
   if (changed('review', A.review)) renderReview();
@@ -275,6 +327,26 @@ async function start(what) {
   } catch (e) { H.toast(e.message, 'error'); }
   H.refresh();
 }
+/* the details popup: a click on the panel's line (not on its controls) opens it; ×, Esc or the backdrop closes it */
+let popFrom = null;
+function openPop() {
+  if (!$('agPop').hidden) return;
+  popFrom = document.activeElement;
+  $('agPop').hidden = false;
+  document.body.style.overflow = 'hidden';
+  $('agPopClose').focus();
+}
+function closePop() {
+  if ($('agPop').hidden) return;
+  $('agPop').hidden = true;
+  document.body.style.overflow = '';
+  if (popFrom && popFrom.focus) popFrom.focus();
+}
+$('agHead').addEventListener('click', (e) => { if (!e.target.closest('.ag-ctrl')) openPop(); });
+$('agPopClose').addEventListener('click', closePop);
+$('agPop').addEventListener('click', (e) => { if (e.target === $('agPop') || e.target.closest('a[href^="#"]')) closePop(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('agPop').hidden) closePop(); });
+
 $('agAnalyse').addEventListener('click', () => start('analyse'));
 $('agAll').addEventListener('click', () => { if (confirm('Run all 20 agents now? The four Claude agents run through the Anthropic API (it costs money) and the approved orders replace the list below.')) start('all'); });
 $('agReview').addEventListener('click', async () => {

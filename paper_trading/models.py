@@ -198,7 +198,8 @@ class BrokerOrder(models.Model):
 
 
 class ClaudeOrderList(models.Model):
-    """Every Claude Orders list ever made (each Refresh), kept as written to claude_orders.json."""
+    """Every Claude Orders list ever made (each Refresh), kept as written to claude_orders.json - and every decision of
+    Claude Agent Option Orders, with payload["category"] = "options" (agents/option_orders.order_list)."""
     generated = models.DateTimeField(unique=True)
     session = models.DateField()
     count = models.PositiveIntegerField(default=0)

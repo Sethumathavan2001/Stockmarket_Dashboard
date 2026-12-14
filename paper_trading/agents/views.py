@@ -7,6 +7,12 @@
   POST /api/paper/claude-orders-agents/events/         {"events": [...]} - save the event calendar
   POST /api/paper/claude-orders-agents/weights/        {"action": "approve" | "reject", "ids": [...]}
   POST /api/paper/claude-orders-agents/review/         run the end-of-day review now
+
+Claude Agent Option Orders - the same agents on NIFTY options, shown on the Options tab of every Claude Orders page:
+  GET  /api/paper/claude-orders-options/               the latest options run, its recommendations, the job
+  POST /api/paper/claude-orders-options/run/           {"what": "analyse" | "all" | "decide"}
+  POST /api/paper/claude-orders-options/place/         {"id": a recommended trade's or a sample's, "lots": n} - with
+                                                       Paper Trading 2's wallet
 """
 import json
 import re
@@ -20,7 +26,7 @@ from ai_prediction import agent
 from paper_trading import claude_chat, claude_orders
 from paper_trading import services as svc
 
-from . import config, data, learning, pipeline
+from . import config, data, learning, option_orders, pipeline
 
 COUNT_MIN, COUNT_MAX = 1, 12
 
@@ -28,6 +34,10 @@ COUNT_MIN, COUNT_MAX = 1, 12
 def _state():
     out = claude_orders._state(svc.get_account(claude_orders.BOOK), config.ORDERS_FILE, claude_chat._NO_REFRESH)
     out["agents"] = pipeline.state()
+    out["earlier"] = None
+    if not out["is_today"] and out["orders"]:                 # an old list is not a recommendation: only named
+        out["earlier"] = {"session": out["session"], "orders": [{"code": o["code"], "side": o["side"]} for o in out["orders"]]}
+        out["orders"] = []
     return out
 
 
@@ -110,3 +120,37 @@ def review(request):
     if not pipeline.start("review"):
         return _error("Agents are already running.", 409)
     return JsonResponse({"started": True}, status=202)
+
+
+# ---------------------------------------------------------------- NIFTY options (the Options tab)
+@require_GET
+def options_state(request):
+    return JsonResponse(option_orders.state())
+
+
+@require_POST
+def options_run(request):
+    body = _body(request)
+    if body is None:
+        return _error("Send a JSON object.")
+    what = str(body.get("what") or "analyse")
+    if what not in ("analyse", "all", "decide"):
+        return _error("what must be analyse, all or decide.")
+    if what in ("all", "decide") and not agent.has_credentials():
+        return _error("No ANTHROPIC_API_KEY in .env - the Claude agents can't run from the page. Type /option-orders in "
+                      "Claude Code instead: it runs the whole process and fills the Options tab.")
+    if not option_orders.start(what):
+        return _error("The NIFTY option agents are already running.", 409)
+    return JsonResponse({"started": True, **option_orders.state()}, status=202)
+
+
+@require_POST
+def options_place(request):
+    body = _body(request)
+    if body is None or not body.get("id"):
+        return _error("Send {\"id\": the recommendation's trade id, \"lots\": n}.")
+    try:
+        out = option_orders.place(str(body["id"]), lots=body.get("lots"))
+    except option_orders.PlaceError as exc:
+        return _error(str(exc))
+    return JsonResponse({"ok": True, **out, "state": option_orders.state()})

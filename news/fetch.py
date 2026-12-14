@@ -7,22 +7,36 @@ News sources for the News page.  Everything is fetched on demand, cached briefly
 
 Requests use curl_cffi with a Chrome fingerprint (NSE rejects plain HTTP clients); NSE also needs
 the cookies its home page sets, so one session is kept and renewed when NSE refuses it.
+
+Google News answers bursts with HTTP 429, and the Claude Orders refresh asks about some two hundred stocks
+from several processes at once.  So its results are shared by every process (the "shared" cache), requests
+go out GOOGLE_GAP apart, and after a 429 none goes out until a pause ends - the last copy is used meanwhile.
 """
 import html
 import logging
+import os
 import re
+import tempfile
 import threading
+import time
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from urllib.parse import quote_plus
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
 
 from market.models import Company
 from prediction.market_time import IST
 
 from . import sentiment
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +45,14 @@ NSE_TIMEOUT = 30          # NSE can be slow, especially around the open
 MARKET_CACHE = 120          # seconds
 ANN_CACHE = 120
 STOCK_CACHE = 300
+
+GOOGLE_FRESH = 20 * 60      # a stock's Google News is reused by every process for this long
+GOOGLE_STALE = 6 * 3600     # and kept this long, to fall back on while Google refuses us
+GOOGLE_GAP = 1.0            # seconds between two Google News requests, across all processes
+GOOGLE_PAUSE = 10 * 60      # no Google News request for this long after HTTP 429 (Google's Retry-After wins),
+GOOGLE_PAUSE_MAX = 60 * 60  # doubled when Google refuses again soon after a pause, up to this
+GOOGLE_LOCK = Path(tempfile.gettempdir()) / "sethu_google_news.lock"
+GOOGLE_STATE = "news:google:state"
 
 FEEDS = [
     ("Economic Times", "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms"),
@@ -52,7 +74,13 @@ IMPORTANT = re.compile(
 
 
 class SourceError(Exception):
-    pass
+    def __init__(self, message, status=None, retry_after=None):
+        super().__init__(message)
+        self.status, self.retry_after = status, retry_after
+
+
+class RateLimited(SourceError):
+    """Google News is refusing us (HTTP 429)."""
 
 
 # ==========================================================================
@@ -63,8 +91,117 @@ def _get(url, **kw):
 
     r = cr.get(url, impersonate="chrome", timeout=TIMEOUT, **kw)
     if r.status_code != 200:
-        raise SourceError(f"HTTP {r.status_code}")
+        raise SourceError(f"HTTP {r.status_code}", status=r.status_code,
+                          retry_after=_retry_after(r.headers.get("Retry-After")))
     return r
+
+
+def _retry_after(value):
+    """Seconds from a Retry-After header (seconds or an HTTP date), or None."""
+    value = (value or "").strip()
+    if value.isdigit():
+        return int(value)
+    try:
+        return max(0, int((parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()))
+    except (TypeError, ValueError):
+        return None
+
+
+# ==========================================================================
+# Google News: shared between processes, paced, paused after HTTP 429
+# ==========================================================================
+def _shared(op, *args):
+    """The cache every process shares.  A file another process is rewriting reads as missing."""
+    try:
+        return getattr(caches["shared"], op)(*args)
+    except Exception:
+        logger.debug("Shared cache %s failed", op, exc_info=True)
+        return None
+
+
+@contextmanager
+def _file_lock(path, wait=10.0):
+    """An exclusive lock between processes, held for a moment.  Not to be had within `wait`: go on without."""
+    try:
+        f = open(path, "a+b")
+    except OSError:
+        yield
+        return
+    locked = False
+    deadline = time.monotonic() + wait
+    try:
+        while True:
+            try:
+                if os.name == "nt":
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.02)
+        yield
+    finally:
+        if locked:
+            try:
+                if os.name == "nt":
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(f, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        f.close()
+
+
+def _hhmm(ts):
+    return datetime.fromtimestamp(ts, IST).strftime("%H:%M")
+
+
+def _google_turn():
+    """Wait for this request's turn, GOOGLE_GAP after the last one from any process.  RateLimited in a pause."""
+    with _file_lock(GOOGLE_LOCK):
+        state = _shared("get", GOOGLE_STATE) or {}
+        now = time.time()
+        if state.get("paused_until", 0) > now:
+            raise RateLimited(f"Google is rate-limiting us (HTTP 429), paused until {_hhmm(state['paused_until'])}",
+                              status=429)
+        at = max(now, state.get("next_at", 0))
+        _shared("set", GOOGLE_STATE, {**state, "next_at": at + GOOGLE_GAP}, None)
+    if at > now:
+        time.sleep(at - now)
+
+
+def _google_refused(retry_after):
+    """HTTP 429: pause every process's Google News requests.  (whether this call began the pause, its end)"""
+    with _file_lock(GOOGLE_LOCK):
+        state = _shared("get", GOOGLE_STATE) or {}
+        now = time.time()
+        if state.get("paused_until", 0) > now:                     # another request began it already
+            return False, state["paused_until"]
+        again = now - state.get("paused_until", 0) < GOOGLE_PAUSE_MAX
+        strikes = state.get("strikes", 0) + 1 if again else 1
+        pause = min(retry_after or GOOGLE_PAUSE * 2 ** (strikes - 1), GOOGLE_PAUSE_MAX)
+        until = now + pause
+        _shared("set", GOOGLE_STATE, {**state, "paused_until": until, "strikes": strikes}, None)
+    return True, until
+
+
+def _google_get(url):
+    _google_turn()
+    try:
+        return _get(url)
+    except SourceError as exc:
+        if exc.status != 429:
+            raise
+        began, until = _google_refused(exc.retry_after)
+        if began:
+            logger.warning("Google News refused us (HTTP 429): no Google News requests until %s; the last copies "
+                           "are used meanwhile", _hhmm(until))
+        raise RateLimited(f"Google is rate-limiting us (HTTP 429), paused until {_hhmm(until)}", status=429) from exc
 
 
 _nse = {"session": None, "made": None}
@@ -279,6 +416,31 @@ def announcements(days=1, refresh=False):
     return out
 
 
+def google_news(company, refresh=False):
+    """(items, note): the company's Google News stories (30 days, newest first, scored) and, when Google could not
+    be asked, a note that these are the last copy.  SourceError when there is no copy to fall back on."""
+    key = f"news:google:{company.code}"
+    saved = _shared("get", key)
+    if saved and not refresh and time.time() - saved["at"] < GOOGLE_FRESH:
+        return saved["items"], None
+    query = f'"{_short_name(company.name)}" (share OR stock OR shares)'
+    url = f"https://news.google.com/rss/search?q={quote_plus(query)}+when:30d&hl=en-IN&gl=IN&ceid=IN:en"
+    try:
+        items = parse_rss(_google_get(url).content, "Google News")
+    except Exception as exc:
+        if not isinstance(exc, RateLimited):                       # a 429 is logged once, when the pause begins
+            logger.warning("Google News for %s failed: %s", company.code, exc)
+        if not saved:
+            raise
+        return saved["items"], f"{exc}; showing the copy from {_hhmm(saved['at'])}"
+    items.sort(key=lambda x: x["time"] or "", reverse=True)
+    items = items[:40]
+    for it in items:
+        it["sentiment"] = sentiment.score(it["title"])
+    _shared("set", key, {"at": time.time(), "items": items}, GOOGLE_STALE)
+    return items, None
+
+
 def stock_news(company, refresh=False):
     """NSE filings (30 days) and Google News stories for one company."""
     key = f"news:stock:{company.pk}"
@@ -300,16 +462,11 @@ def stock_news(company, refresh=False):
         except Exception as exc:
             logger.warning("NSE announcements for %s failed: %s", sym, exc)
             out["errors"].append(f"NSE announcements: {exc}")
-    query = f'"{_short_name(company.name)}" (share OR stock OR shares)'
-    url = f"https://news.google.com/rss/search?q={quote_plus(query)}+when:30d&hl=en-IN&gl=IN&ceid=IN:en"
     try:
-        items = parse_rss(_get(url).content, "Google News")
-        items.sort(key=lambda x: x["time"] or "", reverse=True)
-        for it in items:
-            it["sentiment"] = sentiment.score(it["title"])
-        out["news"] = items[:40]
+        out["news"], note = google_news(company, refresh)
+        if note:
+            out["errors"].append(f"Google News: {note}")
     except Exception as exc:
-        logger.warning("Google News for %s failed: %s", company.code, exc)
         out["errors"].append(f"Google News: {exc}")
     week_ago = (datetime.now(IST) - timedelta(days=7)).isoformat()
     out["mood"] = sentiment.summarize(out["news"] + out["announcements"])

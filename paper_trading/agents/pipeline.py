@@ -3,20 +3,21 @@
   analyse()   code agents on the Live page's best-ranked stocks -> a run record (status "analysed")
   finish()    the Claude agents' answers -> planner, risk manager, exposure -> orders published -> journal
               (status "decided")
-Runs are kept in logs/agents/runs/<day>/<id>.json; the latest one also in logs/agents/latest.json.
+Runs are kept in logs/agents/runs/<day>/<id>.json; the latest one also in logs/agents/latest.json. The NIFTY options
+runs (option_orders.py, mode "options") are kept apart, in logs/agents/options/.
 """
 import copy
 import json
 import logging
 import threading
-from datetime import datetime, time, timedelta
+from datetime import datetime, timedelta
 
 from django.db import close_old_connections
 
 from ai_prediction import agent
 from prediction.market_time import IST, get_market_status
 
-from . import analysts, config, data, gates, learning, risk
+from . import analysts, config, data, gates, learning, risk, watch
 from . import claude as cl
 from . import components as cp
 from . import indexes as ix
@@ -28,7 +29,8 @@ _lock = threading.Lock()
 _job = {"running": False, "kind": None, "started": None, "stage": None, "steps": [], "error": None, "cost_usd": 0,
         "run_id": None}
 MAX_RUN_AGE = timedelta(minutes=30)                   # the Claude agents only decide on a fresh analysis
-REVIEW_AFTER = time(15, 35)
+REVIEW_RETRY = timedelta(minutes=30)                  # a day whose candles couldn't be read is tried again after this
+_review_tried = {}                                    # day -> when its review was last tried
 
 
 def _stage(text):
@@ -39,26 +41,40 @@ def _stage(text):
 
 
 # ---------------------------------------------------------------- storage
-def run_path(run_id):
+def _store(mode=None):
+    """(runs folder, latest file): the stock runs, or the NIFTY options runs."""
+    if mode == "options":
+        return config.OPTIONS_RUNS_DIR, config.OPTIONS_LATEST_FILE
+    return config.RUNS_DIR, config.LATEST_FILE
+
+
+def run_path(run_id, mode=None):
     d = run_id[:8]
-    return config.RUNS_DIR / f"{d[:4]}-{d[4:6]}-{d[6:]}" / f"{run_id}.json"
+    return _store(mode)[0] / f"{d[:4]}-{d[4:6]}-{d[6:]}" / f"{run_id}.json"
 
 
 def save_run(run):
     text = json.dumps(run, indent=1, ensure_ascii=False, default=str)
-    for path in (run_path(run["id"]), config.LATEST_FILE):
+    mode = run.get("mode")
+    paths = [run_path(run["id"], mode), _store(mode)[1]]
+    if mode == "options" and run["status"] == "decided":      # its recommendations stand until the next decision
+        paths.append(config.OPTIONS_DECIDED_FILE)
+    for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(text, encoding="utf-8")
         tmp.replace(path)
 
 
-def load_run(run_id=None):
-    path = run_path(run_id) if run_id else config.LATEST_FILE
+def read_run(path):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         return None
+
+
+def load_run(run_id=None, mode=None):
+    return read_run(run_path(run_id, mode) if run_id else _store(mode)[1])
 
 
 # ---------------------------------------------------------------- 1. analyse (code)
@@ -100,8 +116,9 @@ def _board2_picks(today, limit):
     return [o["code"] for o in lst["orders"]][:limit]
 
 
-def analyse(count=None, codes=None, now=None, stage=_stage, indices=None):
-    """Run the code agents on the stocks and the indices. Returns the saved run record."""
+def analyse(count=None, codes=None, now=None, stage=_stage, indices=None, stocks=True, mode=None):
+    """Run the code agents on the stocks and the indices (stocks=False: the indices only). Returns the saved run
+    record; mode "options" saves it with the NIFTY options runs."""
     from ai_prediction import tools
     from paper_trading.claude_debate import Day
 
@@ -113,8 +130,10 @@ def analyse(count=None, codes=None, now=None, stage=_stage, indices=None):
     mk = data.market(day, now)
     shared = {"macro": analysts.macro(mk, now), "global": cp.global_markets(mk, now)}
     weights = learning.load_weights()
-    extra = []
-    if codes:
+    extra, lists = [], []
+    if not stocks:
+        pool = []
+    elif codes:
         pool = []
         for x in codes:
             try:
@@ -122,12 +141,15 @@ def analyse(count=None, codes=None, now=None, stage=_stage, indices=None):
             except tools.ToolError as exc:
                 raise ValueError(str(exc)) from None
     else:
-        pool = data.rank(day)[:max(count * 2, count + 4)]
+        lists = data.live_lists(day, c)
+        pool = data.rank(lists)[:max(count * 2, count + 4)]
         extra = [x for x in data._try(mk["missing"], "Claude Orders 2.0 list", lambda: _board2_picks(now.date(), c["extra_from_board2"]), [])
-                 if x not in pool]
-        pool += extra
-    stage(f"Reading market depth for {len(pool)} stocks")
-    depth = data._try(mk["missing"], "market depth (Angel One)", lambda: data.depth_many(pool), {}) or {}
+                 if x not in pool[:count]]
+        pool = [x for x in pool if x not in extra] + extra
+    depth = {}
+    if pool:
+        stage(f"Reading market depth for {len(pool)} stocks")
+        depth = data._try(mk["missing"], "market depth (Angel One)", lambda: data.depth_many(pool), {}) or {}
     stocks, skipped = [], []
     for code in pool:
         if not codes and code not in extra and sum(1 for s in stocks if s["code"] not in extra) >= count:
@@ -153,13 +175,17 @@ def analyse(count=None, codes=None, now=None, stage=_stage, indices=None):
     macro = shared["macro"]
     bd = mk.get("backdrop") or {}
     run = {
-        "id": now.strftime("%Y%m%d-%H%M%S"), "started": now.isoformat(), "status": "analysed", "finished": None,
+        # an options run's id is marked, so it never shares an id (and a journal slot) with a stock run of the same second
+        "id": now.strftime("%Y%m%d-%H%M%S") + ("-opt" if mode == "options" else ""), "mode": mode or "stocks",
+        "started": now.isoformat(), "status": "analysed", "finished": None,
         "market": {"summary": mk.get("summary"), "nifty": mk.get("nifty"), "breadth": bd.get("breadth"),
                    "global": bd.get("global_markets"), "session": bd.get("session"), "fiidii": mk.get("fiidii"),
                    "participant_oi": mk.get("participant_oi"), "events": mk.get("events"), "missing": mk.get("missing"),
                    "timing": gates.timing(now, mk["events"], None, c), "status": get_market_status(now)},
         "macro": macro, "global": shared["global"], "stocks": stocks, "skipped": skipped, "config": c, "claude": None,
         "orders": 0, "index_recs": [],
+        "live_lists": [{"key": x["key"], "name": x["name"], "stocks": len(x["codes"]), "near": x["near"],
+                        "checked": [s["code"] for s in stocks if s["code"] in x["codes"]]} for x in lists],
     }
     save_run(run)
     n_ix = sum(1 for s in stocks if s.get("kind") == "index")
@@ -170,6 +196,18 @@ def analyse(count=None, codes=None, now=None, stage=_stage, indices=None):
 # ---------------------------------------------------------------- 3. finish (code)
 def conviction(confidence):
     return "Higher" if confidence >= 80 else "Medium" if confidence >= 65 else "Low"
+
+
+def judge_gate(s, j, c):
+    """The Judge's decision after its two rules: under min_confidence and against a HIGH event risk it is NO_TRADE.
+    Returns (decision, vetoed_by, reason)."""
+    decision = j["decision"]
+    if decision != "NO_TRADE" and j["confidence"] < c["min_confidence"]:
+        return "NO_TRADE", "judge", f"Confidence {j['confidence']} is below {c['min_confidence']}."
+    risk_level = ((s.get("analysts") or {}).get("news") or {}).get("event_risk")
+    if decision != "NO_TRADE" and risk_level == "HIGH":
+        return "NO_TRADE", "news", "HIGH event risk - never traded against."
+    return decision, None, None
 
 
 def _reasons(s, plan, rk):
@@ -251,7 +289,8 @@ def _index_rec(s, decision, j, entry, c, opt_acct, contract_fn):
         "stop": plan["stop_loss"], "target_1": plan["target_1"], "target_2": plan["target_2"], "stop_pct": plan["stop_pct"],
         "target_pct": plan.get("target_pct"), "contract": con, "lots": rk["lots"], "premium_outlay": rk["premium_outlay"],
         "risk_amount": rk["risk_amount"], "summary": j["summary"], "invalidation": plan["invalidation"],
-        "trailing_rule": plan["trailing_rule"], "options_url": f"/options/?symbol={s['symbol']}"}
+        "trailing_rule": plan["trailing_rule"], "product": "MIS",       # intraday only: the order ticket opens on MIS
+        "options_url": f"/options/?symbol={s['symbol']}&product=MIS"}
     return decision, None, None
 
 
@@ -268,7 +307,7 @@ def _options_account():
     try:
         return ix.options_capital()
     except Exception:                                          # noqa: BLE001 - the index ideas are then not sized
-        log.exception("agents: Options paper account unreadable")
+        log.exception("agents: the wallet of the option orders is unreadable")
         return 0.0, 0.0
 
 
@@ -287,13 +326,8 @@ def finish(run, answers, by, cost=None, publish=True, save=True, now=None, acct=
         s["bull"], s["bear"] = answers["bull"][code], answers["bear"][code]
         s["devil"], s["judge"] = answers["devil"][code], answers["judge"][code]
         j = s["judge"]
-        decision, vetoed, reason = j["decision"], None, None
         s["plan"] = s["risk"] = s["exposure"] = s["order"] = s["index_rec"] = None
-        if decision != "NO_TRADE" and j["confidence"] < c["min_confidence"]:
-            decision, vetoed, reason = "NO_TRADE", "judge", f"Confidence {j['confidence']} is below {c['min_confidence']}."
-        risk_level = ((s.get("analysts") or {}).get("news") or {}).get("event_risk")
-        if decision != "NO_TRADE" and risk_level == "HIGH":
-            decision, vetoed, reason = "NO_TRADE", "news", "HIGH event risk - never traded against."
+        decision, vetoed, reason = judge_gate(s, j, c)
         if s.get("kind") == "index":
             if decision != "NO_TRADE":
                 if opt_acct is None:
@@ -431,15 +465,18 @@ def _decide_api(run):
 
 
 def maybe_review(now=None):
-    """After the close, once a day: the end-of-day review (called by the auto-refresh thread)."""
+    """Review one finished day that has no review yet (called by the auto-refresh thread): today after 15:35, and any
+    earlier day the server was off for. Returns the day reviewed, or None."""
     now = now or datetime.now(IST)
-    if get_market_status(now) in ("WEEKEND", "HOLIDAY") or now.time() < REVIEW_AFTER:
-        return False
-    day = now.date()
-    if learning.load_review(day) is not None or not learning.load_journal(day):
-        return False
-    learning.review_and_suggest(day)
-    return True
+    for day in learning.days_to_review(now):
+        if day in _review_tried and now - _review_tried[day] < REVIEW_RETRY:
+            continue
+        _review_tried[day] = now
+        if learning.review_day(day) is None:
+            continue
+        learning.suggest(now.date())                          # from every review so far, whichever day was missing
+        return day
+    return None
 
 
 def state():
@@ -448,6 +485,6 @@ def state():
         job["steps"] = list(_job["steps"][-30:])
     return {"job": job, "run": load_run(), "events": data.load_events(), "weights": learning.load_weights(),
             "weight_history": learning.weight_history()[-15:], "suggestions": learning.load_suggestions(),
-            "review": learning.latest_review(), "config": config.cfg(), "registry": config.registry(),
+            "review": learning.latest_review(), "today": watch.today(), "config": config.cfg(), "registry": config.registry(),
             "has_key": agent.has_credentials(), "model": agent.MODEL, "market_status": get_market_status(),
             "regimes": config.REGIMES, "analysts": config.ANALYSTS}

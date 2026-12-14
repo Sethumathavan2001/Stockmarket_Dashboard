@@ -19,11 +19,17 @@ SUGGESTIONS_FILE = DIR / "weight_suggestions.json"
 JOURNAL_DIR = DIR / "journal"
 REVIEWS_DIR = DIR / "reviews"
 CACHE_DIR = DIR / "cache"
+# Claude Agent Option Orders: the same agents on NIFTY options (the Options tab of every Claude Orders page)
+OPTIONS_SOURCE = "Claude Agent Option Orders"
+OPTIONS_RUNS_DIR = DIR / "options" / "runs"
+OPTIONS_LATEST_FILE = DIR / "options" / "latest.json"
+OPTIONS_DECIDED_FILE = DIR / "options" / "decided.json"       # the last decided run: what the tab recommends
 
 DEFAULTS = {
     # candidates
     "candidates": 8,                  # stocks analysed per run (the best-ranked of the Live page)
     "min_price": 50.0,                # skip stocks under this price (Rs)
+    "chase_pct": 4.0,                 # a stock this far from its previous close is picked only when nothing else is left
     # Timing Agent
     "open_block_minutes": 15,         # no new trades 09:15 - 09:30
     "last_entry": "15:00",            # no new entries after this time
@@ -31,10 +37,11 @@ DEFAULTS = {
     # Sanity Checker
     "stale_seconds": 120,             # data older than this is stale
     "circuit_pct": 1.0,               # within this % of the upper / lower circuit = near circuit
-    "min_volume": 100000,             # shares traded today below this = low liquidity
+    "min_turnover_cr": 3.0,           # less than this traded today (Rs crore) = low liquidity
     "max_spread_pct": 0.30,           # best bid / ask spread wider than this % = abnormal
     # Judge
     "min_confidence": 60,             # below this the Judge's BUY / SELL becomes NO_TRADE
+    "watch_margin": 5,                # a NO_TRADE this close to min_confidence is on the Watch list
     # Risk Manager
     "risk_per_trade_pct": 1.0,        # of capital
     "max_daily_loss_pct": 3.0,        # of capital
@@ -55,6 +62,11 @@ DEFAULTS = {
     "index_min_stop_pct": 0.35,       # an index moves less than a stock: tighter stop limits
     "index_max_stop_pct": 1.2,
     "extra_from_board2": 3,           # Claude Orders 2.0's own picks added to the Live page's candidates
+    # NIFTY options (the Options tab): Paper Trading 2's wallet, the same risk rules
+    "option_indices": ["NIFTY"],
+    "option_min_premium": 5.0,        # don't write an option worth less than this (Rs a unit)
+    "option_sell_min_rr": 0.5,        # writing: the gain at the target over the loss at the stop (it wins more often)
+    "option_wall_steps": 3,           # write at the OI wall when it is within this many strikes beyond the money
 }
 
 

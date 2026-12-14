@@ -239,6 +239,8 @@
   .prod-pill{ font-family:'JetBrains Mono',monospace; font-size:10.5px; font-weight:700; padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .prod-pill.intraday{ background:var(--amber-bg); color:var(--amber); }
   .prod-pill.delivery{ background:var(--blue-50); color:var(--navy-800); }
+  .prod-pill.option{ background:#F1EBFE; color:#6D28D9; }
+  a.btn-chart{ text-decoration:none; }
   tfoot td{ background:var(--panel); font-weight:700; border-top:1px solid var(--border); border-bottom:none; }
   .btn-ghost{ border:1px solid var(--border); background:#fff; color:var(--navy-800); border-radius:8px; padding:10px 14px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; }
   .btn-ghost:hover{ border-color:var(--blue-600); }
@@ -308,7 +310,7 @@
 
 <div class="wrap">
   <div class="page-head">
-    <div class="title">{% if book == 2 %}Paper Trading 2 <span class="tag">A separate account · its own wallet, orders and positions</span>{% else %}Paper Trading <span class="tag">Practice with live &amp; replayed markets · virtual money</span>{% endif %}</div>
+    <div class="title">{% if book == 2 %}Paper Trading 2 <span class="tag">A separate account · one wallet for its stock and option orders</span>{% else %}Paper Trading <span class="tag">Practice with live &amp; replayed markets · virtual money</span>{% endif %}</div>
     <div class="nav-wallet">Wallet<strong id="navBalance">₹0.00</strong></div>
   </div>
   <div class="filter-bar">
@@ -555,6 +557,8 @@
     Virtual money only — nothing here is real trading or investment advice. Orders fill instantly at the last
     price (no slippage, brokerage or taxes). Selling without a holding opens a short position and blocks the full
     order value from your wallet, exactly like buying does.
+    {% if book == 2 %}Live orders from the <a href="{% url 'options:page' %}">Options page</a> and the Options tab of Claude Orders use this wallet
+    too: they fill at the bid / ask, pay option charges, and a written option blocks an estimated margin.{% endif %}
   </p>
 </div>
 
@@ -586,6 +590,10 @@ const URLS = {
   candles:   "{% url 'paper_trading:candles' 'CODE_PLACEHOLDER' %}",
   dateRange: "{% url 'paper_trading:date_range' 'CODE_PLACEHOLDER' %}",
   signals:   "{% url 'paper_trading:signals' 'CODE_PLACEHOLDER' %}",
+  optState:  "{% url 'options:state' %}",
+  optExit:   "{% url 'options:exit' 0 %}",
+  optCancel: "{% url 'options:cancel' 0 %}",
+  optPage:   "{% url 'options:page' %}",
 };
 const forCompany = (tpl, code) => tpl.replace('CODE_PLACEHOLDER', encodeURIComponent(code));
 const forId = (tpl, id) => tpl.replace('/0/', `/${id}/`);
@@ -596,8 +604,9 @@ const LIVE_POLL_MS = {{ live_poll_seconds }} * 1000;
 const TICKS = 7;           // ticks per candle: open, mid, low/high, mid, high/low, mid, close
 const IST_SHIFT = 19800;   // +5:30. Chart times are shifted so the (UTC) axis reads as IST.
 const PREV_COLORS = { open: '#CA8A04', high: '#0EA968', low: '#E5484D', close: '#2F6FED' };  // yellow, green, red, blue
-const REASON_LABEL = { stop_loss: 'SL hit', target: 'Target hit', session_end: 'Auto close', claude: 'Claude pick' };
+const REASON_LABEL = { stop_loss: 'SL hit', target: 'Target hit', session_end: 'Auto close', claude: 'Claude pick', squareoff: 'Auto close', expiry: 'Expired' };
 const PRODUCT_LABEL = { INTRADAY: 'Intraday', DELIVERY: 'Delivery' };
+const OPTION_PILL = (p) => `<span class="prod-pill option" title="${p === 'MIS' ? 'Intraday option order: squared off at 15:20' : 'Option order carried to expiry'}">Option · ${esc(p)}</span>`;
 const BROKERS = JSON.parse(document.getElementById('brokers-data').textContent);
 const PRODUCT_NOTE = {
   INTRADAY: `Can go short. Closed automatically at the end of the day (Old) or at ${SQUAREOFF_LABEL} (Live).`,
@@ -616,6 +625,7 @@ const S = {
   quotes: {},                           // LIVE: quotes for the OTHER companies we hold, by code
   books: {}, booksDate: null,           // OLD: each held company's candles for the replay date
   account: { balance: 0, blocked: 0, realized_pnl: 0, positions: [], orders: [], resume_market_time: null },
+  opt: { open: null, ltp: {} },         // Paper Trading 2: is the option market open, and the premium by option position id
   chart: null, series: null, lastBar: null, barCount: 0,
   avgLine: null, slLine: null, tgtLine: null,           // lines for the selected position
   prev: null, prevLines: [], fitPrev: true,             // previous-day O/H/L/C lines
@@ -778,6 +788,12 @@ function setNotice(message, kind = 'info') {
 const positionFor = (code, product = S.product) =>
   S.account.positions.find((p) => p.company === code && p.product === product) || null;
 const selPos = () => (S.company ? positionFor(S.company, S.product) : null);
+// The live option orders that use this wallet (Paper Trading 2 only). They are kept apart from the stock positions:
+// the server alone watches their stop loss / target, limit orders and the 15:20 square-off.
+const NO_OPTIONS = { positions: [], orders: [], limit_orders: [], trades: [] };
+const optBook = () => S.account.options || NO_OPTIONS;
+const optActive = () => optBook().positions.length > 0 || optBook().limit_orders.some((o) => o.status === 'PENDING');
+const optPnl = (p) => (S.opt.ltp[p.id] != null ? (S.opt.ltp[p.id] - p.avg_price) * p.quantity : null);
 const posKey = (p) => `${p.company}|${p.product}`;
 const openLimits = () => (S.account.limit_orders || []).filter((o) => o.status === 'OPEN');
 const heldCodes = () => [...new Set(S.account.positions.map((p) => p.company).concat(openLimits().map((o) => o.company)))];
@@ -1277,7 +1293,8 @@ function openPnl() {
     const l = ltpFor(p.company);
     if (l != null) { total += (l - p.avg_price) * p.quantity; priced += 1; }
   });
-  return { total, priced, count: S.account.positions.length };
+  optBook().positions.forEach((p) => { const v = optPnl(p); if (v != null) { total += v; priced += 1; } });
+  return { total, priced, count: S.account.positions.length + optBook().positions.length };
 }
 
 function renderWallet() {
@@ -1507,18 +1524,51 @@ function renderPositions() {
       <td class="num"><button class="btn-exit" data-exit="${esc(p.company)}" data-product="${esc(p.product)}" ${canExit ? '' : 'disabled'}
           title="Close this position at the last price">Exit</button></td>
     </tr>`;
+  }).join('') + optBook().positions.map((p) => {
+    const ltp = S.opt.ltp[p.id], pnl = optPnl(p), side = p.quantity > 0 ? 'LONG' : 'SHORT';
+    const pct = pnl != null ? (pnl / (p.avg_price * Math.abs(p.quantity))) * 100 : null;
+    if (pnl != null) { total += pnl; priced += 1; }
+    return `<tr>
+      <td><strong>${esc(p.name)}</strong><div class="ctx">${p.lots} lot${p.lots === 1 ? '' : 's'}${p.blocked_margin ? ` · margin ${money(p.blocked_margin)}` : ''}</div></td>
+      <td>${OPTION_PILL(p.product)}</td>
+      <td><span class="side-pill ${side.toLowerCase()}">${side}</span></td>
+      <td class="num">${Math.abs(p.quantity)}</td>
+      <td class="num">${nf.format(p.avg_price)}</td>
+      <td class="num">${p.stop_loss != null ? `${nf.format(p.stop_loss)}<br><small>${signedPct(p.stop_loss, p.avg_price)}</small>` : '—'}</td>
+      <td class="num">${p.target_price != null ? `${nf.format(p.target_price)}<br><small>${signedPct(p.target_price, p.avg_price)}</small>` : '—'}</td>
+      <td class="num">${ltp != null ? nf.format(ltp) : '—'}</td>
+      <td class="num ${pnl != null ? tone(pnl) : 'flat'}">${pnl != null ? pnlText(pnl) + ` (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)` : '—'}</td>
+      <td><a class="btn-chart" href="${URLS.optPage}?symbol=${encodeURIComponent(p.symbol)}" title="Open it on the Options page: the chain, and its stop loss and target">Options</a></td>
+      <td class="num"><button class="btn-exit" data-optexit="${p.id}" type="button" ${S.opt.open === false ? 'disabled' : ''}
+          title="${S.opt.open === false ? 'The market is closed' : 'Close this option position at the bid / ask'}">Exit</button></td>
+    </tr>`;
   }).join('');
 
-  const foot = S.account.positions.length > 1
-    ? `<tfoot><tr><td colspan="8">Total open P&amp;L${priced < S.account.positions.length ? ` (${priced} of ${S.account.positions.length} priced)` : ''}</td>
+  const count = S.account.positions.length + optBook().positions.length;
+  const foot = count > 1
+    ? `<tfoot><tr><td colspan="8">Total open P&amp;L${priced < count ? ` (${priced} of ${count} priced)` : ''}</td>
        <td class="num ${tone(total)}">${pnlText(total)}</td><td></td><td></td></tr></tfoot>` : '';
   els.posTable.innerHTML =
     `<thead><tr><th>Symbol</th><th>Product</th><th>Side</th><th class="num">Qty</th><th class="num">Avg price</th><th class="num">Stop loss</th><th class="num">Target</th><th class="num">LTP</th><th class="num">Unrealized P&amp;L</th><th>Chart</th><th class="num"></th></tr></thead>` +
     `<tbody>${rows || '<tr><td colspan="11" class="empty-row">No open positions in this session.</td></tr>'}</tbody>${foot}`;
 }
 
+function optionOrderRow(o) {
+  const why = o.reason && o.reason !== 'limit' ? o.reason : o.message.startsWith('Claude') ? 'claude' : '';
+  return `<tr>
+      <td class="num">${dtText(o.filled_at)}</td>
+      <td><strong>${esc(o.name)}</strong></td>
+      <td>${OPTION_PILL(o.product)}</td>
+      <td><span class="side-pill ${o.side.toLowerCase()}">${o.side}</span>${o.order_type === 'LIMIT' ? '<span class="type-tag">LIMIT</span>' : ''}${why ? `<span class="reason-tag ${esc(why)}" title="${esc(o.message)}">${esc(REASON_LABEL[why] || why)}</span>` : ''}</td>
+      <td class="num">${o.quantity}</td>
+      <td class="num">${nf.format(o.price)}</td>
+      <td class="num">${o.realized_pnl !== 0 ? `<span class="${tone(o.realized_pnl)}">${pnlText(o.realized_pnl)}</span>` : '<span class="flat">—</span>'}<br><small>charges ${money(o.charges)}</small></td>
+      <td class="num">${o.balance_after != null ? money(o.balance_after) : '—'}</td>
+    </tr>`;
+}
+
 function renderOrders() {
-  const rows = S.account.orders.map((o) => {
+  const stocks = S.account.orders.map((o) => {
     const when = o.market_time ? hm(o.market_time) : hm(o.created_at);
     const realized = o.realized_pnl !== 0 ? `<span class="${tone(o.realized_pnl)}">${pnlText(o.realized_pnl)}</span>` : '<span class="flat">—</span>';
     return `<tr>
@@ -1531,7 +1581,10 @@ function renderOrders() {
       <td class="num">${realized}</td>
       <td class="num">${money(o.balance_after)}</td>
     </tr>`;
-  }).join('');
+  });
+  const rows = stocks.map((html, i) => [Date.parse(S.account.orders[i].created_at), html])      // both lists, the latest first
+    .concat(optBook().orders.map((o) => [Date.parse(o.filled_at), optionOrderRow(o)]))
+    .sort((a, b) => b[0] - a[0]).map((x) => x[1]).join('');
   els.ordTable.innerHTML =
     `<thead><tr><th class="num">Time (IST)</th><th>Symbol</th><th>Product</th><th>Side</th><th class="num">Qty</th><th class="num">Price</th><th class="num">Realized P&amp;L</th><th class="num">Wallet after</th></tr></thead>` +
     `<tbody>${rows || '<tr><td colspan="8" class="empty-row">No orders in this session yet.</td></tr>'}</tbody>`;
@@ -1547,10 +1600,23 @@ const dtText = (iso) => {           // "10:35" today, "09 Oct 10:35" otherwise (
 };
 
 function renderLimitOrders() {
-  const list = S.account.limit_orders || [];
-  els.limitTable.hidden = S.tab !== 'orders' || !list.length;
-  if (!list.length) { els.limitTable.innerHTML = ''; return; }
-  const rows = list.map((o) => {
+  const list = S.account.limit_orders || [], options = optBook().limit_orders;
+  els.limitTable.hidden = S.tab !== 'orders' || !(list.length + options.length);
+  if (!(list.length + options.length)) { els.limitTable.innerHTML = ''; return; }
+  const rows = options.map((o) => {
+    const status = o.status === 'PENDING' ? `<span class="st-pill open" title="${esc(o.message)}">Open</span> <button class="btn-cancel" data-optcancel="${o.id}" type="button">Cancel</button>`
+      : o.status === 'COMPLETE' ? `<span class="st-pill filled">Filled</span> <small>@ ${nf.format(o.price)} · ${dtText(o.filled_at)}</small>`
+      : `<span class="st-pill ${esc(o.status.toLowerCase())}" title="${esc(o.message)}">${esc(o.status)}</span>`;
+    return `<tr>
+      <td class="num">${dtText(o.created_at)}</td>
+      <td><strong>${esc(o.name)}</strong></td>
+      <td>${OPTION_PILL(o.product)}</td>
+      <td><span class="side-pill ${o.side.toLowerCase()}">${o.side}</span><span class="type-tag">LIMIT</span></td>
+      <td class="num">${o.quantity}</td>
+      <td class="num">${nf.format(o.limit_price)}</td>
+      <td>${status}</td>
+    </tr>`;
+  }).join('') + list.map((o) => {
     let status;
     if (o.status === 'OPEN') status = `<span class="st-pill open">Open</span> <button class="btn-cancel" data-cancel="${o.id}" type="button">Cancel</button>`;
     else if (o.status === 'FILLED') status = `<span class="st-pill filled">Filled</span> <small>@ ${nf.format(o.filled_price)}${o.filled_at ? ' · ' + hm(o.filled_at) : ''}</small>`;
@@ -1571,16 +1637,19 @@ function renderLimitOrders() {
 }
 
 const heldText = (m) => (m == null ? '—' : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h ${m % 60} m` : `${Math.floor(m / 1440)} d`);
-const EXIT_LABEL = { manual: 'Manual', stop_loss: 'SL hit', target: 'Target hit', session_end: 'Auto close' };
+const EXIT_LABEL = { manual: 'Manual', stop_loss: 'SL hit', target: 'Target hit', session_end: 'Auto close', squareoff: 'Auto close', expiry: 'Expiry' };
 
 function renderTrades() {
-  const list = S.account.trades || [];
+  const opts = new Set(optBook().trades);                        // stocks and options: the open ones first, then the latest exit
+  const list = [...(S.account.trades || []), ...opts].sort((a, b) => (b.status === 'OPEN') - (a.status === 'OPEN')
+    || (a.status === 'OPEN' ? 0 : Date.parse(b.exit_time) - Date.parse(a.exit_time)));
   let total = 0, wins = 0, closed = 0;
   const rows = list.map((t) => {
     const sign = t.side === 'LONG' ? 1 : -1;
     let pnl = t.pnl, pct = t.pnl_pct, open = t.status === 'OPEN';
+    const option = opts.has(t);
     if (open) {
-      const l = ltpFor(t.company);
+      const l = option ? S.opt.ltp[t.position_id] : ltpFor(t.company);
       pnl = l != null ? (l - t.entry_price) * t.quantity * sign : null;
       pct = pnl != null ? (pnl / (t.entry_price * t.quantity)) * 100 : null;
     } else { total += pnl; closed += 1; if (pnl > 0) wins += 1; }
@@ -1588,14 +1657,14 @@ function renderTrades() {
       : esc(EXIT_LABEL[t.exit_reason] || t.exit_reason) + (t.exit_type === 'LIMIT' ? '<span class="type-tag">LIMIT</span>' : '');
     return `<tr>
       <td><strong>${esc(t.company)}</strong></td>
-      <td><span class="prod-pill ${esc(t.product.toLowerCase())}">${esc(PRODUCT_LABEL[t.product] || t.product)}</span></td>
+      <td>${option ? OPTION_PILL(t.product) : `<span class="prod-pill ${esc(t.product.toLowerCase())}">${esc(PRODUCT_LABEL[t.product] || t.product)}</span>`}</td>
       <td><span class="side-pill ${t.side.toLowerCase()}">${t.side}</span></td>
       <td class="num">${t.quantity}</td>
       <td class="num">${dtText(t.entry_time)}</td>
       <td class="num">${nf.format(t.entry_price)}</td>
       <td class="num">${dtText(t.exit_time)}</td>
       <td class="num">${t.exit_price != null ? nf.format(t.exit_price) : '—'}</td>
-      <td class="num ${pnl != null ? tone(pnl) : 'flat'}">${pnl != null ? pnlText(pnl) : '—'}${open && pnl != null ? '<br><small>unrealized</small>' : ''}</td>
+      <td class="num ${pnl != null ? tone(pnl) : 'flat'}">${pnl != null ? pnlText(pnl) : '—'}${open && pnl != null ? '<br><small>unrealized</small>' : option && !open ? `<br><small>after ${money(t.fees)} charges</small>` : ''}</td>
       <td class="num ${pct != null ? tone(pct) : 'flat'}">${pct != null ? (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%' : '—'}</td>
       <td class="num">${heldText(t.minutes)}</td>
       <td>${exitBy}</td>
@@ -1715,7 +1784,7 @@ function renderBrokerTab() {
     exchange ${info.exchange_pct}% · SEBI ₹${c.sebi_per_crore}/crore · stamp duty on buy: intraday ${c.stamp_buy.INTRADAY}%, delivery ${c.stamp_buy.DELIVERY}% ·
     GST ${c.gst * 100}% on brokerage + exchange + SEBI · DP ₹${info.dp_per_sell} per delivery sell.<br>
     Brokerage is per executed order, so a trade built from several orders pays it more than once. Contract notes round STT and stamp duty to the rupee, so a real note can differ by about ₹1.
-    Not included: account opening, yearly demat AMC, call &amp; trade and dealer square-off fees. ${esc(info.notes)}`;
+    Not included: account opening, yearly demat AMC, call &amp; trade and dealer square-off fees. ${esc(info.notes)}${optBook().trades.length ? '<br><b>Option trades are not in this list</b>: their charges are already taken from the wallet (see the Trades tab).' : ''}`;
 }
 
 function renderReplayControls() {
@@ -1748,6 +1817,18 @@ async function refreshAccount() {
   updateAvgLine();
   renderAll();
   if (S.mode === 'replay' && S.date) ensureBooks(S.gen);     // price the other stocks we hold
+  refreshOptionQuotes(S.gen);
+}
+
+// Paper Trading 2: the premiums of the open option positions (NSE's chain can be slow, so nothing waits for them)
+async function refreshOptionQuotes(gen) {
+  if (S.mode !== 'live' || !optBook().positions.length) return;
+  try {
+    const st = await apiFetch(URLS.optState);
+    if (gen !== S.gen) return;
+    S.opt = { open: st.market.open, ltp: Object.fromEntries(st.positions.filter((p) => p.ltp != null).map((p) => [p.id, p.ltp])) };
+    renderPositions(); renderWallet(); renderTrades();
+  } catch (e) { /* keep the last premiums */ }
 }
 
 /* ======================================================================
@@ -1971,7 +2052,7 @@ async function pollLive(gen, first) {
 
     await refreshOtherQuotes(gen);                    // every other stock we hold
     if (gen !== S.gen) return;
-    if (openLimits().some((o) => o.mode === 'live')) {   // the server fills / expires live limit orders
+    if (openLimits().some((o) => o.mode === 'live') || optActive()) {   // the server fills / expires live limit orders and exits options
       await refreshAccount();
       if (gen !== S.gen) return;
     }
@@ -2729,6 +2810,19 @@ els.limitLtp.addEventListener('click', () => {
 els.limitTable.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-cancel]');
   if (b) { b.disabled = true; cancelLimit(parseInt(b.dataset.cancel, 10)); }
+});
+async function optionAction(btn, url, done) {                 // Exit an option position / cancel an option limit order
+  btn.disabled = true;
+  try { const d = await postJson(url, {}); toast(done(d.order), 'success'); } catch (e) { toast(e.message, 'error'); }
+  try { await refreshAccount(); } catch (e) { btn.disabled = false; }
+}
+els.limitTable.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-optcancel]');
+  if (b) optionAction(b, forId(URLS.optCancel, b.dataset.optcancel), (o) => `Cancelled: ${o.side} ${o.name}`);
+});
+els.posTable.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-optexit]');
+  if (b && !b.disabled) optionAction(b, forId(URLS.optExit, b.dataset.optexit), (o) => `Exited ${o.name} @ ${nf.format(o.price)} · P&L ${pnlText(o.realized_pnl)}`);
 });
 els.tfToggle.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-tf]');

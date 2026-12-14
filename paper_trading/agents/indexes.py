@@ -1,6 +1,6 @@
 """Index recommendations: NIFTY, BANK NIFTY, FIN NIFTY, MIDCAP SELECT and NIFTY NEXT 50 go through the same agents as
 the stocks (those that apply to an index), and a BUY / SELL becomes an index-options idea: the at-the-money call for a
-BUY, the put for a SELL, nearest expiry, sized in lots on the Options page's paper account. They are shown on the agents'
+BUY, the put for a SELL, nearest expiry, sized in lots on Paper Trading 2's wallet. They are shown on the agents'
 panel with a link to the Options page - the Claude Orders list places stocks only."""
 import logging
 import math
@@ -175,11 +175,11 @@ def contract(key, side, spot, now=None):
 
 
 def options_capital():
-    """The Options page's paper account: (balance, free cash)."""
+    """Paper Trading 2, whose wallet the option orders use: (capital, free cash)."""
     from options import services as osvc
 
     acct = osvc.get_account()
-    return float(acct.balance), float(osvc.available(acct))
+    return float(osvc.capital(acct)), float(osvc.available(acct))
 
 
 def size(plan, con, capital, cash, c=None):
