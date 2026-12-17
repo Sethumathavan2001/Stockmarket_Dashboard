@@ -3309,12 +3309,13 @@ class ClaudeRecordTests(TestCase):
         kept = self.r.after(candles, self.at("10:24"))
         self.assertEqual([c[0].strftime("%H:%M") for c in kept], ["10:25", "10:30", "15:15"])
 
-    def save_list(self, hhmm, *recs, day=None):
+    def save_list(self, hhmm, *recs, day=None, source=None):
         from .models import ClaudeOrderList
         made = self.at(hhmm, day)
         orders = [{"id": f"{made:%H%M}-{code}-{side}", "code": code, "side": side, "stop_pct": 1.0, "target_pct": 1.5}
                   for code, side in recs]
-        ClaudeOrderList.objects.create(generated=made, session=made.date(), count=len(orders), payload={"orders": orders})
+        ClaudeOrderList.objects.create(generated=made, session=made.date(), count=len(orders),
+                                       payload={"orders": orders, **({"source": source} if source else {})})
 
     def candles(self, code, day):
         from . import angel
@@ -3356,6 +3357,77 @@ class ClaudeRecordTests(TestCase):
              mock.patch("paper_trading.surveillance.nse_lists", return_value={}):
             st = self.client.get(reverse("paper_trading:claude_orders_state")).json()
         self.assertEqual(st["orders"][0]["record"]["profit"], 1)
+
+    PAGES = {"claude_orders_state": "Signal board", "claude_orders2_state": "Signal board 2.0",
+             "claude_orders_chat_state": "Bull vs Bear debate (Judge agent)", "claude_orders_agents_state": "Claude Agent Orders"}
+
+    def save_every_page(self):
+        """TST.NS on one day: page 1 bought it twice (the repeat doesn't count) and shorted it, 2.0 bought it later, the
+        debate shorted it; the agents never listed it."""
+        res = lambda kind, pct: {"result": kind, "pct": pct, "entry": 100.0, "exit": 100.0 + pct, "how": "target",
+                                 "reverse": {"result": "loss" if kind == "profit" else "profit", "pct": -pct}}
+        self.save_list("10:00", ("TST.NS", "BUY"), source="Signal board")
+        self.save_list("10:05", ("TST.NS", "BUY"), source="Signal board 2.0")
+        self.save_list("10:10", ("TST.NS", "SELL"), source="Bull vs Bear debate (Judge agent)")
+        self.save_list("10:30", ("TST.NS", "BUY"), ("TST.NS", "SELL"), source="Signal board")
+        self.r._save({"1000-TST.NS-BUY": res("profit", 1.5), "1005-TST.NS-BUY": res("loss", -1.0), "1010-TST.NS-SELL": res("loss", -0.5),
+                      "1030-TST.NS-BUY": res("loss", -1.0), "1030-TST.NS-SELL": res("profit", 0.8)})
+
+    def test_records_of_one_page_count_only_its_own_lists(self):
+        self.save_every_page()
+        counts = lambda source: {c: (r["profit"], r["loss"]) for c, r in self.r.records(source).items()}
+        self.assertEqual(counts("claude"), {"TST.NS": (2, 0)})              # its 10:30 SELL counts, though the debate had it first
+        self.assertEqual(counts("claude2"), {"TST.NS": (0, 1)})             # its own first list, not page 1's earlier one
+        self.assertEqual(counts("agent"), {"TST.NS": (0, 1)})
+        self.assertEqual((counts("agent2"), counts("other")), ({}, {}))
+        self.assertEqual(counts(None), {"TST.NS": (1, 1)})                  # every page together, for the agents' research
+
+    def test_each_page_shows_its_own_counts(self):
+        from . import claude_orders
+        self.save_every_page()
+        seen = {}
+        for url, source in self.PAGES.items():
+            order = {"id": "x", "code": "TST.NS", "side": "BUY", "stop_pct": 1.0, "target_pct": 1.5, "stop": 99.0, "target": 101.5, "reasons": []}
+            with mock.patch.object(claude_orders, "load_orders", return_value={"orders": [order], "session": svc.today_ist().isoformat(),
+                                                                               "generated": None, "source": source}), \
+                 mock.patch("paper_trading.surveillance.nse_lists", return_value={}):
+                st = self.client.get(reverse(f"paper_trading:{url}")).json()
+            r = st["orders"][0]["record"]
+            seen[st["record_page"]] = r and (r["profit"], r["loss"])
+            if url == "claude_orders2_state":                               # 2.0's buy that lost: shorted it would have paid
+                both = st["orders"][0]["both_ways"]
+                self.assertEqual((both["BUY"]["n"], both["BUY"]["loss"], both["SELL"]["n"], both["SELL"]["profit"]), (1, 1, 1, 1))
+                self.assertEqual((st["learn"]["own_trades"], st["learn"]["trades"]), (1, 2))
+                self.assertEqual({(v["version"], v["side"]): v["n"] for v in st["learn"]["versions"] if not v["side"].startswith("rev")},
+                                 {("Claude Orders", "BUY"): 1, ("Claude Orders", "SELL"): 1, ("Claude Orders 2.0", "BUY"): 1, ("Debate", "SELL"): 1})
+        self.assertEqual(seen, {"Claude Orders": (2, 0), "Claude Orders 2.0": (0, 1), "Claude Debate Orders": (0, 1), "Claude Agent Orders": None})
+
+    def test_history_counts_each_stock_for_every_page_or_one(self):
+        self.save_every_page()
+        url, day = reverse("paper_trading:claude_orders_history"), {"range": "custom", "from": "2026-11-01", "to": "2026-11-30", "day": "2026-11-05"}
+        r = self.client.get(url, day)
+        past = r.context["day_trades"][0]["past"]
+        self.assertEqual((past["profit"], past["loss"], past["n"], past["avg"]), (2, 2, 4, 0.2))
+        self.assertEqual([(p["page"], p["profit"], p["loss"]) for p in past["pages"]],
+                         [("Claude Order", 2, 0), ("Claude Order 2.0", 0, 1), ("Agent", 0, 1)])
+        self.assertContains(r, "✔ 2 profit")
+        self.assertContains(r, "Claude Order: 2 profit, 0 loss · Claude Order 2.0: 0 profit, 1 loss")
+        for source, want in (("claude", (2, 0)), ("claude2", (0, 1)), ("agent", (0, 1))):
+            ctx = self.client.get(url, {**day, "source": source}).context
+            for past in (ctx["day_trades"][0]["past"], ctx["lists"][0]["orders"][0]["past"]):
+                self.assertEqual((past["profit"], past["loss"]), want, source)
+            own = self.r.records(source)["TST.NS"]
+            self.assertEqual((own["profit"], own["loss"]), want)            # the same counts as on that page
+
+    def test_a_share_dearer_than_one_order_still_counts(self):
+        self.save_list("10:00", ("MRF.NS", "SELL"), source="Signal board")
+        self.r._save({"1000-MRF.NS-SELL": {"result": "loss", "pct": -0.7, "entry": 130000.0, "exit": 130910.0, "how": "stop loss"}})
+        r = self.client.get(reverse("paper_trading:claude_orders_history"),
+                            {"range": "custom", "from": "2026-11-01", "to": "2026-11-30", "day": "2026-11-05"})
+        t = r.context["day_trades"][0]
+        self.assertEqual((t["status"], t["past"]["loss"], r.context["total"]["trades"]), ("no data", 1, 0))
+        self.assertContains(r, "One share costs more than ₹1,00,000")
+        self.assertEqual(self.r.records("claude")["MRF.NS"]["loss"], 1)
 
 
 class ClaudeLearnTests(TestCase):

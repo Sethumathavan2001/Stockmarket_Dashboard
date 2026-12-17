@@ -18,6 +18,7 @@ NIFTY trade, its contract and side.  NIFTY samples (shown when the agents recomm
   source_of()      which of them a saved list belongs to ("other" for Claude chat: in All only)
   trades()         [trade] of one source and category in a date range, scored or pending
   summarise()      totals, days, months, stocks and sources of those trades
+  picks()          how every finished pick of a stock turned out: the profit / loss count beside it on the history page
   calendar()       one column per month, a row per week, a dot per weekday
 """
 import calendar as _cal
@@ -58,6 +59,11 @@ def source_of(payload):
     return _key(payload.get("source"))
 
 
+def page_name(source):
+    """The page's name alone: "Claude Orders 2.0"."""
+    return PAGES[source].split(" · ")[0].removesuffix(" and samples")
+
+
 def wanted(payload, source):
     return source == "all" or source_of(payload) == source
 
@@ -82,11 +88,12 @@ def _trade(row, rec, made, source, scored, now):
     if result is None and rec["id"] in scored:
         t["status"] = "no data"                                  # scored, but Angel One had no candles to replay
     elif result:
+        t.update(pct=result["pct"], result=result["result"])    # counted by picks() even when one share costs over CAPITAL
         qty = int(CAPITAL // result["entry"]) if result["entry"] else 0
         if qty:
             gross, cost = _money(rec["side"], qty, result["entry"], result["exit"])
             t.update(status="done", entry=result["entry"], exit=result["exit"], how=result["how"], qty=qty, gross=gross,
-                     charges=cost, net=round(gross - cost, 2), pct=result["pct"], invested=round(qty * result["entry"], 2))
+                     charges=cost, net=round(gross - cost, 2), invested=round(qty * result["entry"], 2))
             _rate(t)
         else:
             t["status"] = "no data"
@@ -131,7 +138,8 @@ def _option_trade(row, o, made, saved, source, scored, now):
             margin = o.get("margin") if o["side"] == "SELL" else None
             invested = float(margin) / max(int(o.get("lots") or 1), 1) if margin else qty * result["entry"]
             t.update(status="done", entry=result["entry"], exit=result["exit"], how=result["how"], qty=qty, gross=gross,
-                     charges=cost, net=round(gross - cost, 2), pct=result["pct"], invested=round(invested, 2))
+                     charges=cost, net=round(gross - cost, 2), pct=result["pct"], result=result["result"],
+                     invested=round(invested, 2))
             _rate(t)
         else:
             t["status"] = "no data"
@@ -245,6 +253,32 @@ def summarise(rows):
                        for (y, m), v in sorted(months.items(), reverse=True)],
             "stocks": sorted((_rate(s) for s in stocks.values()), key=lambda s: (-s["net"], s["symbol"])),
             "sources": sorted((_source(s) for s in sources.values() if s["trades"] or s["pending"]), key=lambda s: order.index(s["key"]))}
+
+
+def pick_key(kind, code):
+    return kind, str(code or "").removesuffix(".NS")
+
+
+def picks(rows):
+    """{pick_key(kind, stock): {"stock", "n", "profit", "loss", "flat", "avg", "pages": [{"page", "profit", "loss"}]}} -
+    what every finished pick of a stock in these trades did.  Before charges, as the counts beside each stock on the order
+    pages (claude_record), so one source's counts here are that page's.  Options count under their stock or index."""
+    out = {}
+    for t in rows:
+        if not t.get("result"):                                  # not scored yet, or no candles to replay
+            continue
+        key = pick_key(t["kind"], t["underlying"] if t["kind"] == "option" else t["code"])
+        p = out.setdefault(key, {"stock": key[1], "n": 0, "profit": 0, "loss": 0, "flat": 0, "sum": 0.0, "by": {}})
+        page = p["by"].setdefault(t["source"], {"page": SOURCES.get(t["source"], "Other"), "profit": 0, "loss": 0, "flat": 0})
+        p["n"] += 1
+        p["sum"] += t["pct"]
+        for counts in (p, page):
+            counts[t["result"]] += 1
+    order = list(PAGES)
+    for p in out.values():
+        p["avg"] = round(p.pop("sum") / p["n"], 2)
+        p["pages"] = [page for _, page in sorted(p.pop("by").items(), key=lambda x: order.index(x[0]))]
+    return out
 
 
 def _source(s):

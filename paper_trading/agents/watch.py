@@ -5,7 +5,7 @@ A near miss is
   - a NO_TRADE within watch_margin points of the Judge's minimum confidence, on the side the Devil's Advocate found stronger;
   - a stock the Sanity Checker left out only because too little of it was traded, with the analysts clearly on one side.
 The newest decided run of the day that looked at a stock counts: a stock it ordered, or dropped, leaves the list.
-They are not recommendations and can't be placed.
+They are not recommendations and can't be placed. missed.py keeps every one in the database, for the Missed Orders page.
 """
 from datetime import datetime
 
@@ -38,6 +38,7 @@ def near_miss(run, s, c):
     return {"code": s["code"], "name": s.get("name"), "kind": s.get("kind") or "stock", "side": side,
             "price": plan.get("entry") or s.get("price"), "judge": judge.get("decision"),
             "confidence": judge.get("confidence"), "level": level, "stop": plan.get("stop_loss"),
+            "target": plan.get("target_1") if plan.get("valid") else None,
             "stopped_by": final.get("vetoed_by") or "judge", "reason": final.get("reason") or judge.get("summary") or "",
             "run_id": run["id"], "time": run.get("finished") or run["started"]}
 

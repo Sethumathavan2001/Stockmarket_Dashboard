@@ -11,6 +11,7 @@ saved to the Claude Orders history (ClaudeOrderList), so every half-hourly list 
   server process got there first) - so a restart never makes a second list for the same half hour.
 - After 15:30 on a market day, the day's orders are scored once (claude_record.update: the stocks, and the option
   orders while their contracts are still in Angel One's instrument list), so the history's calendar has the day.
+- After 15:35, the near misses of Claude Agent Orders are replayed for the Missed Orders page (agents/missed.py).
 - Started from apps.py in runserver's serving process only; off with CLAUDE_AUTO_REFRESH_ENABLED = False.
 """
 import logging
@@ -97,6 +98,17 @@ def _review(now):
         log.exception("Claude Agent Orders: end-of-day review failed")
 
 
+def _missed(now):
+    """The near misses of Claude Agent Orders: saved and replayed after the close (the Missed Orders page)."""
+    try:
+        from .agents import missed
+        done = missed.maybe_score(now)
+        if done and done["scored"]:
+            log.info("Claude Agent Orders: %s missed order(s) replayed", done["scored"])
+    except Exception:
+        log.exception("Claude Agent Orders: missed orders not replayed")
+
+
 _scored = {"day": None}
 
 
@@ -127,6 +139,7 @@ def _loop():
                 run_slot(at)
             done = {d for d in done if d.date() == now.date()}
             _review(now)
+            _missed(now)
             _score_after_close(now)
         except Exception:
             log.exception("Claude Orders auto refresh round failed")

@@ -1,12 +1,13 @@
 """
 Learning from the Claude Orders history, for Claude Orders 2.0.
 
-claude_record replays every finished recommendation (both versions) on its day's 5-minute candles twice: as recommended,
+claude_record replays every finished recommendation (of every page) on its day's 5-minute candles twice: as recommended,
 and reversed - the other side with stop loss and target swapped, as Ratio would have placed it.  From those:
 
   stocks     each stock bought and sold short at the moments it was picked: profit / loss counts and the average % -
              which way each stock paid
-  signals    each signal's record on each side, and each version's BUY / SELL record
+  own        the same stock counts from one page's lists alone: what the 2.0 page shows
+  signals    each signal's record on each side, and each page's BUY / SELL record (each page's own lists)
   expect()   what the history expects of an order, in % a trade: its side's average, moved by how its signals did on
              that side before.  Each average is shrunk towards the side's average by SHRINK trades, so a signal seen on
              a handful of trades moves it little
@@ -36,26 +37,29 @@ CACHE_SECONDS = 300
 SIDES = ("BUY", "SELL")
 
 
-def version(rec_id):
-    rec_id = str(rec_id)
-    return "2.0" if rec_id.startswith("v2-") else "Chat" if rec_id.startswith("chat-") else "1"
+VERSIONS = {"claude": "Claude Orders", "claude2": "Claude Orders 2.0", "agent": "Debate", "agent2": "Agents", "other": "Chat"}
 
 
 def features(rec):
     return sorted({x["signal"] for x in rec.get("reasons") or [] if x.get("signal")})
 
 
-def rows():
-    """[{day, code, side, version, signals, as, rev}] - every replayed recommendation, each stock + side + day once."""
+def replayed():
+    """[(made, rec, source, result)] - every recommendation that has been replayed, oldest first."""
     scored = record.load()
+    return [(made, rec, source, scored[rec["id"]]) for made, rec, source in record.sourced() if scored.get(rec["id"])]
+
+
+def rows(source=None, data=None):
+    """[{day, code, side, version, signals, as, rev}] - the replayed recommendations, each stock + side + day once.
+    source: only that page's lists, each from that page's first list; None: every page's together."""
     seen, out = set(), []
-    for made, rec in record.recommendations():
-        res = scored.get(rec["id"])
+    for made, rec, page_, res in replayed() if data is None else data:
         key = (rec["code"], rec["side"], made.date())
-        if not res or key in seen:
+        if (source and page_ != source) or key in seen:
             continue
         seen.add(key)
-        out.append({"day": made.date(), "code": rec["code"], "side": rec["side"], "version": version(rec["id"]),
+        out.append({"day": made.date(), "code": rec["code"], "side": rec["side"], "version": VERSIONS[page_],
                     "signals": features(rec), "as": res, "rev": res.get("reverse")})
     return out
 
@@ -148,11 +152,13 @@ def summary():
     hit = cache.get(record.LEARN_KEY)
     if hit is not None:
         return hit
-    data = rows()
-    table = stocks(data)
+    every = replayed()
+    data = rows(data=every)
+    own = {source: rows(source, every) for source in VERSIONS}
     days = sorted({r["day"] for r in data})
-    out = {"stats": fit(data), "test": walk_forward(data), "stocks": table, "signals": signal_table(data),
-           "versions": version_table(data), "best_buy": best(table, "BUY"), "best_sell": best(table, "SELL"),
+    out = {"stats": fit(data), "test": walk_forward(data), "stocks": stocks(data), "signals": signal_table(data),
+           "own": {source: {"stocks": stocks(d), "trades": len(d)} for source, d in own.items()},
+           "versions": version_table([r for d in own.values() for r in d]),
            "trades": len(data), "days": len(days), "from": days[0].isoformat() if days else None,
            "to": days[-1].isoformat() if days else None,
            "one_way": sum(1 for r in data if not r["rev"])}
@@ -185,11 +191,14 @@ def apply(orders):
     return kept, len(orders) - len(kept), f" History dropped {len(orders) - len(kept)} picks it rates below zero ({told})."
 
 
-def page(orders):
-    """The 2.0 page's history panel; every order gets its rating and its stock's record both ways."""
+def page(orders, source="claude2"):
+    """The 2.0 page's history panel; every order gets its rating (learnt from every page's picks) and its stock's record
+    both ways, from this page's own lists only."""
     summ = summary()
+    own = summ["own"][source]
     for o in orders:
         if "history" not in o:                                  # lists made before the history was learnt
             o["history"] = rate(o, summ)
-        o["both_ways"] = summ["stocks"].get(o["code"])
-    return {k: v for k, v in summ.items() if k not in ("stats", "stocks")}
+        o["both_ways"] = own["stocks"].get(o["code"])
+    return {**{k: v for k, v in summ.items() if k not in ("stats", "stocks", "own")}, "own_trades": own["trades"],
+            "best_buy": best(own["stocks"], "BUY"), "best_sell": best(own["stocks"], "SELL")}

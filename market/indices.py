@@ -5,7 +5,9 @@ Live index strip shown above the navbar on every page.
   GET /api/market/indices/<key>/chart/  ->  latest session's 5-minute candles + the previous session's OHLC (popup chart)
 
 NSE indices come from NSE's all-indices feed (one request, real time); SENSEX is a BSE index and
-comes from Yahoo (about 15 minutes delayed - marked "delayed").  Cached for 20 seconds so many
+comes from Yahoo (about 15 minutes delayed - marked "delayed").  Each index also carries how many of its stocks are
+up, down and unchanged ("advances", "declines", "unchanged") - from the same NSE feed, and from BSE's site for SENSEX;
+None for an index that holds no stocks (India VIX).  Cached for 20 seconds so many
 open tabs share one fetch; if a source fails, the last good values are served and marked stale.
 
   GET /api/market/global/               ->  {"indices": [...], "as_of"}   the world strip above the NSE one
@@ -40,6 +42,8 @@ NSE_INDICES = [                      # (name in NSE's feed, label on the strip)
     ("INDIA VIX", "INDIA VIX"),
 ]
 _lock = threading.Lock()
+BSE_BREADTH_URL = "https://api.bseindia.com/BseIndiaAPI/api/advanceDecline/w?val=Index"
+BREADTH_KEY, BREADTH_SECONDS, BREADTH_RETRY = "market:indices:sensex_breadth", 60, 300
 # strip label -> (url key, Yahoo symbol) for the popup charts
 CHART_SYMBOLS = {
     "NIFTY 50": ("nifty50", "^NSEI"), "SENSEX": ("sensex", "^BSESN"), "BANK NIFTY": ("banknifty", "^NSEBANK"),
@@ -83,9 +87,35 @@ def _nse():
         out.append({"name": key, "short": label, "last": _num(r.get("last")), "change": _num(r.get("variation")),
                     "pct": _num(r.get("percentChange")), "open": _num(r.get("open")), "high": _num(r.get("high")),
                     "low": _num(r.get("low")), "prev_close": _num(r.get("previousClose")),
-                    "advances": _num(r.get("advances")), "declines": _num(r.get("declines")), "source": "NSE",
-                    "delayed": False, "time": data.get("timestamp")})
+                    "advances": _num(r.get("advances")), "declines": _num(r.get("declines")),
+                    "unchanged": _num(r.get("unchanged")), "source": "NSE", "delayed": False,
+                    "time": data.get("timestamp")})
     return out
+
+
+def _bse_breadth_rows():
+    from curl_cffi import requests as cr
+
+    r = cr.get(BSE_BREADTH_URL, impersonate="chrome", timeout=5,
+               headers={"Referer": "https://www.bseindia.com/", "Accept": "application/json"})
+    if r.status_code != 200:
+        raise ValueError(f"BSE: HTTP {r.status_code}")
+    return r.json()
+
+
+def _sensex_breadth():
+    """SENSEX stocks up / down / unchanged, or {} when BSE can't be read (asked again after 5 minutes, so a BSE
+    problem never holds up the strip)."""
+    hit = cache.get(BREADTH_KEY)
+    if hit is None:
+        hit = {}
+        try:
+            row = next(r for r in _bse_breadth_rows() if r.get("Sens_ind") == "BSE SENSEX")
+            hit = {"advances": _num(row["UP"]), "declines": _num(row["DN"]), "unchanged": _num(row["UC"])}
+        except Exception as exc:
+            logger.warning("SENSEX advances / declines failed: %r", exc)
+        cache.set(BREADTH_KEY, hit, BREADTH_SECONDS if hit else BREADTH_RETRY)
+    return hit
 
 
 def _sensex():
@@ -182,7 +212,7 @@ def live_indices():
         try:
             sx = _sensex()
             if sx:
-                indices.insert(1, sx)
+                indices.insert(1, {**sx, **_sensex_breadth()})
         except Exception as exc:
             logger.warning("SENSEX failed: %s", exc)
             errors.append("SENSEX")

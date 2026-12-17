@@ -1,6 +1,7 @@
 """
 Track record of Claude Orders recommendations: how each stock's past recommendations turned out, for the profit / loss
-counts beside each stock on the Claude Orders pages, which also put the best records first.
+counts beside each stock on the Claude Orders pages, which also put the best records first.  Each page shows the counts of
+its own lists only (claude_pnl.source_of says which page a list belongs to).
 
 Every saved list (ClaudeOrderList) is replayed on that day's 5-minute candles from Angel One, as the page would have
 placed it: entry at the open of the first candle after the list was made, stop loss and target the recommendation's
@@ -21,7 +22,8 @@ logs/claude_candles/<day>/<stock>.json, so scoring again never needs Angel One.
   update()          score every finished recommendation not scored yet (Angel One candles, a read-only data call), and
                     replay the finished option orders (claude_option_record.py)
   start_update()    the same in a background thread - after each Refresh
-  records()         {code: {"profit", "loss", "flat", "from", "to"}}
+  records()         {code: {"profit", "loss", "flat", "from", "to"}} of every page's lists together, for the agents' research;
+                    records("claude2") of one page's lists alone, for that page
   python manage.py score_claude_orders
 """
 import json
@@ -79,18 +81,26 @@ def _made(row):
     return row.generated.astimezone(IST)
 
 
-def recommendations():
-    """[(made, rec)] from every saved list of stocks, oldest first (option lists have premiums, not a stock's candles)."""
+def sourced():
+    """[(made, rec, source)] from every saved list of stocks, oldest first (option lists have premiums, not a stock's
+    candles).  source: the page the list belongs to (claude_pnl.source_of)."""
+    from .claude_pnl import source_of                             # not at the top: claude_pnl imports this module
     from .models import ClaudeOrderList
 
     out = []
     for row in ClaudeOrderList.objects.order_by("generated"):
         if row.payload.get("category") == "options":
             continue
+        source = source_of(row.payload)
         for rec in row.payload.get("orders") or []:
             if rec.get("id") and rec.get("code") and rec.get("side") in ("BUY", "SELL"):
-                out.append((_made(row), rec))
+                out.append((_made(row), rec, source))
     return out
+
+
+def recommendations():
+    """[(made, rec)] of sourced()."""
+    return [(made, rec) for made, rec, _ in sourced()]
 
 
 def finished(made, now):
@@ -216,22 +226,27 @@ def start_update():
     return True
 
 
-def records():
-    """{code: {"profit", "loss", "flat", "from", "to"}}, each stock + side + day counted once (its first list)."""
-    hit = cache.get(RECORDS_KEY)
-    if hit is not None:
-        return hit
-    with _lock:
-        scored = load()
-    seen, out = set(), {}
-    for made, rec in recommendations():
-        result = scored.get(rec["id"])
-        key = (rec["code"], rec["side"], made.date())
-        if not result or key in seen:
-            continue
-        seen.add(key)
-        r = out.setdefault(rec["code"], {"profit": 0, "loss": 0, "flat": 0, "from": made.date().isoformat()})
-        r[result["result"]] += 1
-        r["to"] = made.date().isoformat()
-    cache.set(RECORDS_KEY, out, 60)
-    return out
+def records(source=None):
+    """{code: {"profit", "loss", "flat", "from", "to"}}, each stock + side + day counted once (its first list).
+    source: only the lists of that page (claude, claude2, agent, agent2, other), counted from that page's first list;
+    None: every page's lists together."""
+    tables = cache.get(RECORDS_KEY)
+    if tables is None:
+        with _lock:
+            scored = load()
+        seen, tables = set(), {None: {}}
+        for made, rec, page in sourced():
+            result = scored.get(rec["id"])
+            if not result:
+                continue
+            day = made.date().isoformat()
+            for of in (None, page):
+                key = (of, rec["code"], rec["side"], day)
+                if key in seen:
+                    continue
+                seen.add(key)
+                r = tables.setdefault(of, {}).setdefault(rec["code"], {"profit": 0, "loss": 0, "flat": 0, "from": day})
+                r[result["result"]] += 1
+                r["to"] = day
+        cache.set(RECORDS_KEY, tables, 60)
+    return tables.get(source, {})

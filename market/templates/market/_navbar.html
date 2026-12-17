@@ -62,6 +62,14 @@
   .site-ix-px span{ font-size:12px; }
   .site-ix-x{ border:none; background:transparent; color:rgba(255,255,255,.7); font-size:18px; line-height:1; cursor:pointer; padding:0 2px; margin-left:6px; }
   .site-ix-x:hover{ color:#fff; }
+  /* stocks of the index up / down today, above the chart */
+  .site-ix-ad{ margin-top:10px; }
+  .site-ix-ad[hidden]{ display:none !important; }
+  .site-ix-ad-row{ display:flex; justify-content:space-between; align-items:baseline; gap:10px; font-size:12px; color:rgba(255,255,255,.65); }
+  .site-ix-ad-row b{ font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; font-size:14px; }
+  .site-ix-ad-row .up{ color:#5BE49B; } .site-ix-ad-row .down{ color:#FF8A8F; }
+  .site-ix-ad-bar{ display:flex; gap:2px; height:6px; margin-top:5px; border-radius:3px; overflow:hidden; }
+  .site-ix-ad-bar i{ display:block; flex-basis:0; }
   .site-ix-chart{ height:190px; width:100%; margin-top:8px; border-radius:8px; overflow:hidden; background:#0B2240; }
   .site-ix-msg{ height:190px; display:flex; align-items:center; justify-content:center; color:rgba(255,255,255,.6); font-size:13px; margin-top:8px; }
   .site-ix-msg[hidden]{ display:none; }
@@ -69,7 +77,7 @@
   .site-ix-legend i{ display:inline-block; width:12px; height:2px; vertical-align:middle; margin-right:4px; }
   .site-ix-tbl{ width:100%; border-collapse:collapse; margin-top:8px; font-size:12px; }
   .site-ix-tbl th{ text-align:right; font-weight:600; color:rgba(255,255,255,.6); padding:3px 4px; font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; }
-  .site-ix-tbl td{ padding:3px 4px; font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; text-align:right; border-top:1px solid rgba(255,255,255,.08); }
+  .site-ix-tbl td{ padding:3px 4px; white-space:normal; font-family:'JetBrains Mono',ui-monospace,Consolas,monospace; font-variant-numeric:tabular-nums; text-align:right; border-top:1px solid rgba(255,255,255,.08); }
   .site-ix-tbl, .site-ix-tbl tr, .site-ix-tbl th, .site-ix-tbl td{ background:transparent !important; color:#fff; }
   .site-ix-tbl th{ color:rgba(255,255,255,.6); }
   .site-ix-tbl td:first-child{ text-align:left; font-family:'Inter',system-ui,sans-serif; color:rgba(255,255,255,.8); }
@@ -169,11 +177,12 @@
       <button type="button" class="site-dd-btn" aria-haspopup="true" aria-expanded="false">Orders
         <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg></button>
       <div class="site-dd-menu"><div class="site-dd-panel" role="menu">
-        <a role="menuitem" href="{% url 'paper_trading:claude_orders' %}" class="{% if app == 'paper_trading' and current|slice:':13' == 'claude_orders' and current|slice:':14' != 'claude_orders2' and current|slice:':18' != 'claude_orders_chat' and current|slice:':20' != 'claude_orders_debate' and current|slice:':20' != 'claude_orders_agents' %}active{% endif %}"><b>Claude Orders</b><span>Intraday picks from the signal board</span></a>
+        <a role="menuitem" href="{% url 'paper_trading:claude_orders' %}" class="{% if app == 'paper_trading' and current|slice:':13' == 'claude_orders' and current|slice:':14' != 'claude_orders2' and current|slice:':18' != 'claude_orders_chat' and current|slice:':20' != 'claude_orders_debate' and current|slice:':20' != 'claude_orders_agents' and current != 'claude_orders_missed' %}active{% endif %}"><b>Claude Orders</b><span>Intraday picks from the signal board</span></a>
         <a role="menuitem" href="{% url 'paper_trading:claude_orders2' %}" class="{% if app == 'paper_trading' and current|slice:':14' == 'claude_orders2' %}active{% endif %}"><b>Claude Orders 2.0</b><span>Every page, all indices, global markets, today's weekday and session</span></a>
         <a role="menuitem" href="{% url 'paper_trading:claude_orders_chat' %}" class="{% if app == 'paper_trading' and current|slice:':18' == 'claude_orders_chat' %}active{% endif %}"><b>Claude Chat Orders</b><span>Ask Claude in a chat - it builds the stock list, you place the orders</span></a>
         <a role="menuitem" href="{% url 'paper_trading:claude_orders_debate' %}" class="{% if app == 'paper_trading' and current|slice:':20' == 'claude_orders_debate' %}active{% endif %}"><b>Claude Debate Orders</b><span>Bull agent vs Bear agent on the Live stocks - a Judge agent picks the orders</span></a>
         <a role="menuitem" href="{% url 'paper_trading:claude_orders_agents' %}" class="{% if app == 'paper_trading' and current|slice:':20' == 'claude_orders_agents' %}active{% endif %}"><b>Claude Agent Orders</b><span>Twenty agents: gatekeepers, regime, seven analysts, a debate, a Judge, risk and exposure checks</span></a>
+        <a role="menuitem" href="{% url 'paper_trading:claude_orders_missed' %}" class="{% if app == 'paper_trading' and current == 'claude_orders_missed' %}active{% endif %}"><b>Missed Orders</b><span>The agents' near misses day by day, and how each one would have done</span></a>
       </div></div>
     </div>
     <a href="{% url 'ai_prediction_page' %}" class="{% if current == 'ai_prediction_page' %}active{% endif %}">AI Prediction</a>
@@ -187,6 +196,7 @@
     <div><div class="site-ix-name" id="siteIxName"></div><div class="site-ix-sub" id="siteIxSub"></div></div>
     <div style="display:flex;align-items:flex-start"><div class="site-ix-px" id="siteIxPx"></div><button class="site-ix-x" id="siteIxClose" type="button" aria-label="Close" title="Close">×</button></div>
   </div>
+  <div class="site-ix-ad" id="siteIxAd" hidden></div>
   <div class="site-ix-chart" id="siteIxChart"></div>
   <div class="site-ix-msg" id="siteIxMsg" hidden></div>
   <div class="site-ix-legend"><span><i style="background:#5BE49B"></i>Prev high</span><span><i style="background:#FF8A8F"></i>Prev low</span><span><i style="background:#9CC3FF"></i>Prev close</span><span><i style="background:rgba(255,255,255,.55)"></i>Today open</span></div>
@@ -228,7 +238,7 @@
       const tip = [`${i.name}`, i.open != null ? `Open ${nf.format(i.open)} · High ${nf.format(i.high)} · Low ${nf.format(i.low)}` : '',
         i.prev_close != null ? `Previous close ${nf.format(i.prev_close)} · change ${i.change > 0 ? '+' : ''}${nf.format(i.change)}` : '',
         i.open ? `From the open ${i.last - i.open > 0 ? '+' : ''}${nf.format(i.last - i.open)} (${i.last - i.open > 0 ? '+' : ''}${((i.last / i.open - 1) * 100).toFixed(2)}%)` : '',
-        i.advances != null ? `Advances ${i.advances} · Declines ${i.declines}` : '',
+        i.advances != null ? `Advances ${i.advances} · Declines ${i.declines}${i.unchanged ? ` · Unchanged ${i.unchanged}` : ''}` : '',
         i.tag ? `Market closed - ${i.tag}` : '', i.delayed ? 'Delayed about 15 minutes (Yahoo)' : `Source ${i.source}${i.time ? ', ' + i.time : ''}`, i.stale ? 'Last known value - source unavailable' : '']
         .filter(Boolean).join('\n');
       return `<span class="site-tk-item${compact && i.tag ? ' closed' : ''}" ${i.key ? `data-key="${esc(i.key)}" tabindex="0" role="button" aria-label="${esc(i.short)} chart"` : ''} title="${esc(tip)}"><span class="site-tk-name">${esc(i.short)}</span>
@@ -278,6 +288,7 @@
         const d = await r.json();
         render(d);
         window.SITE_INDICES = d;                                   // shared with the page (e.g. index badges)
+        if (!pop.hidden) advDec();
         document.dispatchEvent(new CustomEvent('site-indices', { detail: d }));
       }
     } catch (e) { /* keep the last values on screen */ }
@@ -318,6 +329,18 @@
     if (IX.anchor) IX.anchor.classList.remove('on');
     IX.anchor = null;
   }
+  // advances / declines above the chart, from the strip's own data (refreshed with it); hidden for an index without them
+  function advDec() {
+    const el = document.getElementById('siteIxAd');
+    const i = ((window.SITE_INDICES || {}).indices || []).find((x) => x.key === IX.key) || {};
+    const up = i.advances || 0, down = i.declines || 0, same = i.unchanged || 0;
+    el.hidden = !(up + down + same);
+    if (el.hidden) { el.innerHTML = ''; return; }
+    const mid = [same ? `${same} unchanged` : '', i.stale ? 'last known' : ''].filter(Boolean).join(' · ');
+    const part = (n, color) => (n ? `<i style="flex-grow:${n};background:${color}"></i>` : '');
+    el.innerHTML = `<div class="site-ix-ad-row"><span class="up">▲ <b>${up}</b> Advances</span><span>${mid}</span><span class="down">Declines <b>${down}</b> ▼</span></div>
+      <div class="site-ix-ad-bar" aria-hidden="true">${part(up, '#22C38E')}${part(same, 'rgba(255,255,255,.35)')}${part(down, '#F05A61')}</div>`;
+  }
   async function show(anchor, pin) {
     const key = anchor.dataset.key;
     clearTimeout(IX.hideT);
@@ -333,6 +356,7 @@
     document.getElementById('siteIxPx').innerHTML = '';
     document.getElementById('siteIxTbl').innerHTML = '';
     msg.hidden = true; chartBox.hidden = false;
+    advDec();
     try {
       await needLib();
       const r = await fetch(CHART_URL.replace('KEY', encodeURIComponent(key)));

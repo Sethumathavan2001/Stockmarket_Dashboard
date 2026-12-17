@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Missed Orders · Claude Agent Orders</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --navy-900:#0B2545; --navy-800:#123B7A; --blue-600:#2F6FED; --blue-50:#EEF3FF;
+    --page:#F2F4F8; --panel:#F7F9FC; --border:#E3E8F0; --line:#EEF2F7; --text:#101828; --text-muted:#64748B;
+    --green-dark:#0A8A54; --green-bg:#E7F8F0; --red-dark:#C93A3F; --red-bg:#FDECEC; --amber:#B45309; --amber-bg:#FEF3E0;
+    --radius:14px; --shadow:0 1px 2px rgba(16,24,40,.04),0 2px 6px rgba(16,24,40,.05);
+  }
+  *{ box-sizing:border-box; }
+  body{ margin:0; font-family:'Inter',system-ui,sans-serif; background:var(--page); color:var(--text); }
+  .wrap{ max-width:1480px; margin:0 auto; padding:0 24px 60px; }
+  .up{ color:var(--green-dark); } .down{ color:var(--red-dark); } .muted{ color:var(--text-muted); }
+  .card{ background:#fff; border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow); margin-top:16px; }
+
+  .head{ padding:18px 22px; }
+  .head-top{ display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; }
+  .head h1{ margin:0; font-size:20px; font-weight:700; letter-spacing:-.01em; }
+  .head p{ font-size:12.5px; color:var(--text-muted); margin:3px 0 0; }
+  .btn{ display:inline-flex; align-items:center; gap:7px; border:1px solid var(--border); border-radius:9px; padding:8px 13px; font:600 13px 'Inter',sans-serif;
+        color:var(--navy-800); text-decoration:none; background:#fff; cursor:pointer; white-space:nowrap; }
+  .btn:hover{ background:var(--panel); }
+  .btn.primary{ border-color:var(--blue-600); color:var(--blue-600); }
+  .btn.primary:hover{ background:var(--blue-50); }
+  .btn:disabled{ opacity:.55; cursor:default; }
+  .controls{ display:flex; flex-wrap:wrap; align-items:center; gap:10px 22px; margin-top:16px; }
+  .ctl{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .ctl-label{ font-size:12.5px; color:var(--text-muted); margin-right:2px; }
+  .chip{ font:500 13px 'Inter',sans-serif; padding:6px 13px; border-radius:8px; border:1px solid var(--border); color:var(--text); text-decoration:none; background:#fff; cursor:pointer; }
+  .chip:hover{ border-color:#C8D3E6; }
+  .chip.on{ background:var(--blue-50); color:var(--blue-600); border-color:#B9CCFB; font-weight:600; }
+  .custom{ display:none; align-items:center; gap:8px; flex-wrap:wrap; }
+  .custom.show{ display:flex; }
+  .custom input[type=date]{ font:500 13px 'Inter',sans-serif; padding:6px 9px; border:1px solid var(--border); border-radius:8px; color:var(--text); }
+  .span{ display:inline-flex; align-items:center; gap:10px; font-size:13px; font-weight:600; color:#344054; }
+  .span a, .span .off{ display:grid; place-items:center; width:26px; height:26px; border-radius:50%; border:1px solid var(--border); text-decoration:none; color:var(--navy-800); }
+  .span a:hover{ background:var(--blue-50); } .span .off{ color:#C0C6D0; }
+
+  .tiles{ display:grid; grid-template-columns:repeat(4,1fr); }
+  .tile{ padding:18px 22px; }
+  .tile + .tile{ border-left:1px solid var(--line); }
+  .tile .lbl{ font-size:13px; color:#344054; }
+  .tile .big{ font-size:22px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .tile .small{ font-size:12px; color:var(--text-muted); margin-top:3px; }
+  .scorebar{ display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:0 22px 18px; padding:10px 14px; border-radius:10px; background:var(--blue-50); color:var(--navy-800); font-size:13px; }
+  .scorebar button{ margin-left:auto; }
+
+  .sec{ display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:6px 16px; padding:16px 22px 12px; }
+  .sec h2{ margin:0; font-size:15px; font-weight:700; }
+  .sec span{ font-size:12.5px; color:var(--text-muted); }
+  .table-wrap{ overflow-x:auto; margin:0 22px 18px; border:1px solid var(--border); border-radius:10px; }
+  table{ width:100%; border-collapse:collapse; font-size:13px; }
+  thead th{ text-align:left; font-weight:500; font-size:12.5px; color:#344054; padding:10px 12px; background:var(--panel); border-bottom:1px solid var(--border); white-space:nowrap; }
+  tbody td{ padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
+  tbody tr:last-child td{ border-bottom:0; }
+  td.num, th.num{ text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  td .s{ font-size:11.5px; color:var(--text-muted); margin-top:2px; }
+  td .nw, td.nw{ white-space:nowrap; }
+  td a.lnk{ color:var(--navy-800); text-decoration:underline; text-underline-offset:3px; }
+  .why{ min-width:270px; max-width:430px; line-height:1.5; color:#344054; }
+  tr.on td{ background:var(--blue-50); }
+  .pill{ display:inline-block; font-size:11px; font-weight:700; padding:2px 9px; border-radius:999px; white-space:nowrap; background:#F1F3F7; color:#344054; }
+  .pill.BUY, .pill.profit{ background:var(--green-bg); color:var(--green-dark); } .pill.SELL, .pill.loss{ background:var(--red-bg); color:var(--red-dark); }
+  .pill.index{ background:var(--blue-50); color:var(--navy-800); } .pill.wait{ background:var(--amber-bg); color:var(--amber); }
+  .empty{ padding:40px 22px; text-align:center; color:var(--text-muted); font-size:14px; line-height:1.6; }
+  .note{ font-size:12.5px; color:var(--text-muted); line-height:1.65; padding:16px 22px; }
+  .note b{ color:#344054; }
+  @media (max-width: 900px){ .tiles{ grid-template-columns:1fr 1fr; } .tile:nth-child(3){ border-left:0; } .tile:nth-child(n+3){ border-top:1px solid var(--line); } }
+  @media (max-width: 520px){ .wrap{ padding:0 12px 40px; } .tiles{ grid-template-columns:1fr; } .tile + .tile{ border-left:0; border-top:1px solid var(--line); } }
+</style>
+</head>
+<body>
+{% load tz pnl %}
+{% include 'market/_navbar.html' %}
+
+<div class="wrap">
+
+  <div class="card head">
+    <div class="head-top">
+      <div>
+        <h1>Missed Orders</h1>
+        <p>Ideas of Claude Agent Orders that came close to an order and were stopped, day by day, with how each one would have done</p>
+      </div>
+      <a class="btn" href="{% url 'paper_trading:claude_orders_agents' %}">← Claude Agent Orders</a>
+    </div>
+    <div class="controls">
+      <div class="ctl">
+        <span class="ctl-label">Date range:</span>
+        {% for label, url, on in ranges %}<a class="chip {% if on %}on{% endif %}" href="{{ url }}">{{ label }}</a>{% endfor %}
+        <button type="button" class="chip {% if range == 'custom' %}on{% endif %}" id="customBtn" aria-controls="customForm">Pick dates</button>
+        <form class="custom {% if range == 'custom' %}show{% endif %}" id="customForm" method="get">
+          <input type="hidden" name="range" value="custom">
+          {% if side %}<input type="hidden" name="side" value="{{ side }}">{% endif %}{% if by %}<input type="hidden" name="by" value="{{ by }}">{% endif %}
+          <input type="date" name="from" value="{{ start|date:'Y-m-d' }}" max="{{ today|date:'Y-m-d' }}" aria-label="From">
+          <span class="muted">to</span>
+          <input type="date" name="to" value="{{ end|date:'Y-m-d' }}" max="{{ today|date:'Y-m-d' }}" aria-label="To">
+          <button class="btn primary" type="submit">Show</button>
+        </form>
+      </div>
+      <div class="ctl"><span class="ctl-label">Side:</span>
+        {% for label, url, on in sides %}<a class="chip {% if on %}on{% endif %}" href="{{ url }}">{{ label }}</a>{% endfor %}</div>
+      <div class="span"><a href="{{ prev_url }}" title="Earlier" aria-label="Earlier">‹</a>{{ start|date:"d M Y" }} – {{ end|date:"d M Y" }}
+        {% if next_url %}<a href="{{ next_url }}" title="Later" aria-label="Later">›</a>{% else %}<span class="off">›</span>{% endif %}</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="tiles">
+      <div class="tile"><div class="lbl">Missed orders</div><div class="big">{{ total.count }}</div>
+        <div class="small">on {{ days|length }} day{{ days|length|pluralize }}{% if waiting %} · {{ waiting }} without a result yet{% endif %}</div></div>
+      <div class="tile"><div class="lbl">Would have won</div><div class="big">{% if total.win_rate is not None %}{{ total.win_rate }}%{% else %}—{% endif %}</div>
+        <div class="small">{{ total.won }} won · {{ total.lost }} lost</div></div>
+      <div class="tile"><div class="lbl">Average result, with stop and target</div><div class="big {{ total.avg|tone }}">{{ total.avg|pct }}</div>
+        <div class="small">a trade, before charges</div></div>
+      <div class="tile"><div class="lbl">Average move by 15:20</div><div class="big {{ total.avg_move|tone }}">{{ total.avg_move|pct }}</div>
+        <div class="small">in the idea's direction, no stop or target</div></div>
+    </div>
+    {% if unscored or scoring %}
+    <div class="scorebar"><span id="scoreText">{% if scoring %}Replaying the finished days in the background…{% else %}{{ unscored }} finished idea{{ unscored|pluralize }} in these dates {{ unscored|pluralize:"has,have" }} no result yet (both sides, every agent).{% endif %}</span>
+      <button class="btn primary" type="button" id="scoreBtn" {% if scoring %}disabled{% endif %}>Score now</button></div>
+    {% endif %}
+  </div>
+
+  {% if agents %}
+  <div class="card">
+    <div class="sec"><h2>Who stopped them</h2><span>A minus average means stopping them saved money</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Stopped by</th><th class="num">Missed orders</th><th class="num">Won · Lost</th><th class="num">Win rate</th><th class="num">Average result</th><th class="num">Average move by 15:20</th></tr></thead>
+      <tbody>{% for a in agents %}<tr {% if a.on %}class="on"{% endif %}>
+        <td><a class="lnk" href="{{ a.url }}" title="{% if a.on %}Show every agent's{% else %}Show only these{% endif %}">{{ a.name }}</a></td><td class="num">{{ a.count }}</td>
+        <td class="num">{{ a.won }} · {{ a.lost }}</td><td class="num">{% if a.win_rate is not None %}{{ a.win_rate }}%{% else %}—{% endif %}</td>
+        <td class="num {{ a.avg|tone }}"><b>{{ a.avg|pct }}</b></td><td class="num {{ a.avg_move|tone }}">{{ a.avg_move|pct }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+    {% if by %}<div class="note" style="padding-top:0">Showing only those stopped by the <b>{{ by_name }}</b>. <a href="{{ all_url }}">Show all</a></div>{% endif %}
+  </div>
+  {% endif %}
+
+  {% for d in days %}
+  <div class="card" id="d{{ d.date|date:'Y-m-d' }}">
+    <div class="sec"><h2>{{ d.date|date:"l, d F Y" }}</h2>
+      <span>{{ d.count }} missed order{{ d.count|pluralize }}{% if d.scored %} · {{ d.won }} won · {{ d.lost }} lost · average <b class="{{ d.avg|tone }}">{{ d.avg|pct }}</b>{% endif %}</span></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Stock</th><th>Side</th><th class="num">First on the list</th><th>Judge</th><th>Stopped by</th><th>Why</th><th>Later that day</th><th>If it had been taken</th><th class="num">Move by 15:20</th></tr></thead>
+      <tbody>{% for r in d.rows %}<tr>
+        <td><b class="nw">{{ r.symbol }}</b>{% if r.kind == 'index' %} <span class="pill index">INDEX</span>{% endif %}<div class="s">{{ r.name }}</div></td>
+        <td><span class="pill {{ r.side }}">{{ r.side }}</span></td>
+        <td class="num">{{ r.first_at|timezone:"Asia/Kolkata"|date:"H:i" }}<div class="s">at {{ r.first_price|inr }}</div></td>
+        <td class="nw">{% if r.confidence is not None %}<b>{{ r.confidence }}%</b><div class="s">{% if r.judge == 'NO_TRADE' %}no trade{% else %}{{ r.judge }}{% endif %} at {{ r.best_at|timezone:"Asia/Kolkata"|date:"H:i" }}{% if r.seen > 1 %} · in {{ r.seen }} runs{% endif %}</div>{% else %}<span class="muted">not debated</span>{% endif %}</td>
+        <td>{{ r.stopped_name }}{% if r.level %}<div class="s">{{ r.level|inr }} in the way</div>{% endif %}</td>
+        <td class="why">{{ r.reason|linebreaksbr }}</td>
+        <td class="nw">{% if r.status == 'dropped' %}Dropped at {{ r.status_at|timezone:"Asia/Kolkata"|date:"H:i" }}{% elif r.day == today and not closed_today %}On the list now{% else %}Stayed on the list{% endif %}</td>
+        <td class="nw">{% if r.result %}<span class="pill {{ r.result }}">{% if r.how == 'square-off' %}Out at 15:20{% elif r.how == 'target' %}Target hit{% else %}Stop loss hit{% endif %}</span> <b class="{{ r.pct|tone }}">{{ r.pct|pct }}</b>
+            <div class="s">{{ r.entry|inr }} → {{ r.exit|inr }}</div>
+          {% elif r.day == today and not closed_today %}<span class="pill wait">After the close</span>
+          {% else %}<span class="pill">No candles yet</span>{% endif %}
+          <div class="s" title="{% if r.planned %}The Entry/Exit Planner's stop loss{% else %}No plan was made by then: the planner's smallest stop loss, and a target {{ cfg.min_rr|floatformat:'-1' }} times it{% endif %}">stop {{ r.stop_pct|floatformat:2 }}%{% if r.planned %} (planner){% endif %} · target {{ r.target_pct|floatformat:2 }}%</div></td>
+        <td class="num {{ r.move_pct|tone }}">{{ r.move_pct|pct }}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  </div>
+  {% empty %}
+  <div class="card"><div class="empty">{% if not latest %}Nothing saved yet. Near misses are saved here as each run of the agents is decided.
+    {% else %}No missed orders{% if side %} on the {{ side }} side{% endif %}{% if by %} stopped by the {{ by_name }}{% endif %} from {{ start|date:"d M Y" }} to {{ end|date:"d M Y" }}.<br>The latest ones are from {{ latest|date:"d M Y" }}.{% endif %}</div></div>
+  {% endfor %}
+
+  <div class="card"><div class="note">
+    <b>These were not recommendations.</b> Each idea was on the Watch list of Claude Agent Orders: a BUY or SELL that a later check stopped, a
+    no-trade within {{ cfg.watch_margin }} points of the {{ cfg.min_confidence }}% the Judge needs, or a stock left out only because too little of it was traded.
+    A stock counts once a day on each side; the confidence and the reason are from the run where it came closest. One that a later run did order isn't here.<br>
+    <b>If it had been taken:</b> replayed on the day's 5-minute candles from the first time it was on the list. In at the open of the next candle, out at its stop loss, its
+    target or 15:20 (when one candle reached both, the stop loss counts). The stop is the planner's when it had made one; otherwise its smallest, {{ cfg.min_stop_pct }}%
+    ({{ cfg.index_min_stop_pct }}% for an index), with a target {{ cfg.min_rr|floatformat:"-1" }} times as far. Index ideas are replayed on the index itself, not an option. Charges aren't included.
+    Results come after 15:35.
+  </div></div>
+</div>
+
+<script>
+(function(){
+  const cb = document.getElementById('customBtn'), cf = document.getElementById('customForm');
+  cb.addEventListener('click', () => { cf.classList.toggle('show'); if (cf.classList.contains('show')) cf.querySelector('input[type=date]').focus(); });
+
+  // Score now: replay the finished ideas without a result, then reload
+  const btn = document.getElementById('scoreBtn'), txt = document.getElementById('scoreText');
+  if (!btn) return;
+  const url = "{% url 'paper_trading:claude_orders_missed_score' %}";
+  const csrf = (document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/) || [])[1] || '';
+  const poll = () => fetch(url).then(r => r.json()).then(j => { if (j.running) setTimeout(poll, 2000); else location.reload(); }).catch(() => setTimeout(poll, 5000));
+  btn.addEventListener('click', () => {
+    btn.disabled = true; txt.textContent = 'Replaying the finished days in the background…';
+    fetch(url, {method: 'POST', headers: {'X-CSRFToken': csrf}}).then(r => { if (!r.ok) throw 0; setTimeout(poll, 1000); })
+      .catch(() => { btn.disabled = false; txt.textContent = 'Could not start it - try again.'; });
+  });
+  {% if scoring %}setTimeout(poll, 2000);{% endif %}
+})();
+</script>
+</body>
+</html>

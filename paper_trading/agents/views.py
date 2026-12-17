@@ -7,6 +7,9 @@
   POST /api/paper/claude-orders-agents/events/         {"events": [...]} - save the event calendar
   POST /api/paper/claude-orders-agents/weights/        {"action": "approve" | "reject", "ids": [...]}
   POST /api/paper/claude-orders-agents/review/         run the end-of-day review now
+  GET  /claude-orders-agents/missed/                   the Missed Orders page: every near miss, day by day, and how it did
+                                                       (?range=week|15d|month|3m|year|custom&from=&to=&side=&by=)
+  POST /api/paper/claude-orders-agents/missed/score/   replay the finished ones now (GET: is that still running?)
 
 Claude Agent Option Orders - the same agents on NIFTY options, shown on the Options tab of every Claude Orders page:
   GET  /api/paper/claude-orders-options/               the latest options run, its recommendations, the job
@@ -16,17 +19,19 @@ Claude Agent Option Orders - the same agents on NIFTY options, shown on the Opti
 """
 import json
 import re
+from datetime import timedelta
+from urllib.parse import urlencode
 
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import ensure_csrf_cookie
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from ai_prediction import agent
 from paper_trading import claude_chat, claude_orders
 from paper_trading import services as svc
 
-from . import config, data, learning, option_orders, pipeline
+from . import config, data, learning, missed, option_orders, pipeline
 
 COUNT_MIN, COUNT_MAX = 1, 12
 
@@ -120,6 +125,43 @@ def review(request):
     if not pipeline.start("review"):
         return _error("Agents are already running.", 409)
     return JsonResponse({"started": True}, status=202)
+
+
+# ---------------------------------------------------------------- Missed Orders
+@require_GET
+@ensure_csrf_cookie
+def missed_orders(request):
+    get, today = request.GET, svc.today_ist()
+    rng, start, end = claude_orders._history_range(get if get.get("range") else {"range": "month", "to": get.get("to")}, today)
+    side = get.get("side") if get.get("side") in ("BUY", "SELL") else ""
+    by = get.get("by") if get.get("by") in config.NAMES else ""
+    keep = {"range": rng, **({"from": start.isoformat()} if rng == "custom" else {}), "to": end.isoformat(), "side": side, "by": by}
+    span, custom = (end - start).days + 1, rng == "custom"
+
+    def link(**kw):
+        return "?" + urlencode({k: v for k, v in {**keep, **kw}.items() if v})
+
+    def at(last):                                              # the same length of time, ending on `last`
+        return link(to=last.isoformat(), **({"from": (last - timedelta(days=span - 1)).isoformat()} if custom else {}))
+
+    out = missed.history(start, end, side, by)
+    return render(request, "paper_trading/missed_orders.html", {
+        **out, "range": rng, "start": start, "end": end, "today": today, "side": side, "by": by,
+        "by_name": config.NAMES.get(by), "closed_today": learning.closed(today),
+        "ranges": [(label, link(range=k, to=None, **{"from": None}), k == rng)
+                   for k, (label, _) in claude_orders.HISTORY_RANGES.items()],
+        "sides": [(label, link(side=k), k == side) for k, label in (("", "Both"), ("BUY", "BUY"), ("SELL", "SELL"))],
+        "agents": [{**a, "url": link(by=None if a["id"] == by else a["id"]), "on": a["id"] == by} for a in out["agents"]],
+        "all_url": link(by=None), "prev_url": at(start - timedelta(days=1)),
+        "next_url": at(min(end + timedelta(days=span), today)) if end < today else None,
+        "unscored": missed.unscored().filter(day__gte=start, day__lte=end).count(), "scoring": missed.scoring(),
+        "cfg": config.cfg()})
+
+
+@require_http_methods(["GET", "POST"])
+def missed_score(request):
+    started = missed.start_score() if request.method == "POST" else False
+    return JsonResponse({"started": started, "running": missed.scoring()})
 
 
 # ---------------------------------------------------------------- NIFTY options (the Options tab)

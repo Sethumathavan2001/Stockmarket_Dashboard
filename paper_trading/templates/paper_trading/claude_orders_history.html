@@ -138,6 +138,8 @@
   .ptag{ font-size:11px; font-weight:700; padding:1px 7px; border-radius:4px; white-space:nowrap; background:var(--blue-50); color:var(--navy-800); }
   .empty{ padding:34px 16px; text-align:center; color:var(--text-muted); font-size:14px; }
   .nw{ white-space:nowrap; }
+  .rec{ display:inline-flex; gap:7px; margin-top:3px; font-size:11.5px; font-weight:600; white-space:nowrap; cursor:help; }
+  .rec .p{ color:#15803d; } .rec .l{ color:#b91c1c; } .rec .avg{ font-weight:500; color:var(--text-muted); } .rec.none{ color:var(--text-muted); font-weight:400; }
   tr.part td{ font-size:12.5px; color:#475467; padding-top:6px; padding-bottom:6px; background:#FCFDFE; }
   tr.part td:first-child{ padding-left:30px; }
 
@@ -344,7 +346,7 @@
     <div class="panel" data-panel="stocks">
       {% if summary.stocks %}
       <div class="table-wrap"><table>
-        <thead><tr><th>Scrip</th><th class="num">No Of Trades</th><th class="num">Buy · Sell</th><th class="num">Won · Lost</th><th class="num">Realized P/L</th><th class="num">Realized %</th><th class="num">Charges</th><th class="num">Net Realised P&amp;L</th><th class="num">Net %</th></tr></thead>
+        <thead><tr><th>Scrip</th><th class="num">No Of Trades</th><th class="num">Buy · Sell</th><th class="num" title="After charges">Won · Lost</th><th class="num">Realized P/L</th><th class="num">Realized %</th><th class="num">Charges</th><th class="num">Net Realised P&amp;L</th><th class="num">Net %</th></tr></thead>
         <tbody>
         {% for s in summary.stocks %}<tr>
           <td><b class="nw">{{ s.symbol }}</b><div class="sub nw">{% if s.kind == 'option' %}<span class="pill opt">OPTION</span> {% endif %}{{ s.name }}</div></td>
@@ -416,7 +418,7 @@
       {% for t in day_trades %}<tr>
         <td class="mono">{{ t.made|timezone:"Asia/Kolkata"|date:"H:i" }}</td>
         <td><span class="pill src">{{ sources|get:t.source }}</span></td>
-        <td><b class="nw">{{ t.symbol }}</b><div class="sub nw">{% if t.kind == 'option' %}<span class="pill opt">OPTION</span> {% endif %}{{ t.name }}</div></td>
+        <td><b class="nw">{{ t.symbol }}</b><div class="sub nw">{% if t.kind == 'option' %}<span class="pill opt">OPTION</span> {% endif %}{{ t.name }}</div>{% include 'paper_trading/_past_picks.html' with p=t.past %}</td>
         <td><span class="pill {{ t.side }}">{{ t.side }}</span></td>
         <td>{{ t.conviction|default:"—" }}</td>
         {% if t.status == 'done' %}
@@ -431,7 +433,7 @@
         {% elif t.status == 'pending' %}
         <td colspan="8"><span class="pill pending">{% if t.finished %}Not scored yet{% else %}Scored after 15:30{% endif %}</span> <span class="muted" style="font-size:12px">stop {{ t.stop_pct }}% · target {{ t.target_pct }}%</span></td>
         {% else %}
-        <td colspan="8"><span class="pill nodata">No candles to replay</span></td>
+        <td colspan="8"><span class="pill nodata">{% if t.result %}One share costs more than {{ capital|inr:0 }}{% else %}No candles to replay{% endif %}</span>{% if t.result %} <span class="muted" style="font-size:12px">replayed {{ t.pct|pct }}, not in the P&amp;L</span>{% endif %}</td>
         {% endif %}
       </tr>{% endfor %}
       </tbody>
@@ -456,7 +458,7 @@
         <thead><tr><th>Option</th><th>Side</th><th>Conviction</th><th class="num">Premium</th><th class="num">Stop</th><th class="num">Target</th><th class="num">Lots</th><th class="num">Loss at stop · gain at target</th><th>Replayed, 1 lot</th><th>Paper Trading 2</th></tr></thead>
         <tbody>
         {% for o in L.orders %}<tr>
-          <td><b>{{ o.name }}</b><div class="sub">{{ o.label }} · intraday{% if o.preferred %} · Judge's pick{% endif %}{% if o.stock_side %} · for {{ o.stock_side }} {{ o.code }}{% endif %}</div></td>
+          <td><b>{{ o.name }}</b><div class="sub">{{ o.label }} · intraday{% if o.preferred %} · Judge's pick{% endif %}{% if o.stock_side %} · for {{ o.stock_side }} {{ o.code }}{% endif %}</div>{% if not o.sample %}{% include 'paper_trading/_past_picks.html' with p=o.past %}{% endif %}</td>
           <td><span class="pill {{ o.side }}">{{ o.side }}</span></td>
           <td>{% if o.sample %}<span class="pill sample">Sample</span>{% else %}{{ o.conviction|default:"—" }}{% if o.confidence %} <span class="muted">({{ o.confidence }}%)</span>{% endif %}{% endif %}</td>
           <td class="num">₹{{ o.price_at|floatformat:2 }}</td>
@@ -478,13 +480,14 @@
         <thead><tr><th>Stock</th><th>Side</th><th>Conviction</th><th class="num">Price at rec.</th><th class="num">Stop</th><th class="num">Target</th><th>Replayed</th></tr></thead>
         <tbody>
         {% for o in L.orders %}<tr>
-          <td><b>{{ o.code|cut:".NS" }}</b><div class="sub">{{ o.name }}</div></td>
+          <td><b>{{ o.code|cut:".NS" }}</b><div class="sub">{{ o.name }}</div>{% include 'paper_trading/_past_picks.html' with p=o.past %}</td>
           <td><span class="pill {{ o.side }}">{{ o.side }}</span></td>
           <td>{{ o.conviction|default:"—" }}</td>
           <td class="num">₹{{ o.price_at }}</td>
           <td class="num">₹{{ o.stop }} <span class="muted">({{ o.stop_pct }}%)</span></td>
           <td class="num">₹{{ o.target }} <span class="muted">({{ o.target_pct }}%)</span></td>
           <td>{% if o.trade and o.trade.status == 'done' %}<span class="how">{% if o.trade.how == 'square-off' %}15:20{% else %}{{ o.trade.how }}{% endif %}</span> <b class="{{ o.trade.net|tone }}">{{ o.trade.net|inr }} ({{ o.trade.net_pct|pct }})</b>
+              {% elif o.trade.result %}<span class="muted" title="One share costs more than {{ capital|inr:0 }}: not in the P&amp;L">{{ o.replay.how }} ({{ o.trade.pct|pct }})</span>
               {% elif o.trade %}<span class="pill pending">{% if o.trade.status == 'pending' %}pending{% else %}no candles{% endif %}</span>
               {% elif o.replay %}<span class="muted" title="Counted from the first list of the day that had it">repeat · {{ o.replay.how }} ({% if o.replay.pct > 0 %}+{% endif %}{{ o.replay.pct|floatformat:2 }}%)</span>
               {% else %}<span class="muted">—</span>{% endif %}</td>
@@ -506,6 +509,10 @@
       counts once, from its first list. A day is scored once it has closed (after 15:30). <b>Claude Order</b> = the signal board and Nifty 50 screen;
       <b>Claude Order 2.0</b> = Claude Orders 2.0; <b>Agent</b> = Claude Debate Orders (Bull vs Bear vs Judge); <b>Agent2</b> = Claude Agent Orders;
       Claude chat lists are in All only.<br><br>
+      <b>If you had picked the stock.</b> <span class="up">✔ profit</span> and <span class="down">✖ loss</span> under each stock count how its finished picks in this date range
+      ended, with their average %, <b>before charges</b>. With <b>Orders from</b> on All they add up every page's picks (point at them for each page's own);
+      with one page chosen they are that page's alone, as the counts on that page. Won and lost in the totals are <b>after charges</b>, so a pick with a very small
+      gain is a ✔ here but lost there. An option counts under its stock, with the % of its premium.<br><br>
       <b>Options.</b> Each page's stocks are also kept as option trades (a call bought for a BUY, a put for a SELL - the Options tab), and the option
       agents' NIFTY trades too. Each is replayed as one lot on its contract's 1-minute candles from Angel One: in at the first minute after its list was
       saved (when its premiums were priced), out at its own stop loss or target on the premium, or at 15:20, with Paper Trading 2's option charges.

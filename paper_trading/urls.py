@@ -54,6 +54,8 @@ urlpatterns = [
     # Claude Agent Orders: twenty agents (paper_trading/agents/), orders on a Claude Orders page of their own
     path("claude-orders-agents/", agent_views.page, name="claude_orders_agents"),
     path("api/paper/claude-orders-agents/", agent_views.state, name="claude_orders_agents_state"),
+    path("claude-orders-agents/missed/", agent_views.missed_orders, name="claude_orders_missed"),
+    path("api/paper/claude-orders-agents/missed/score/", agent_views.missed_score, name="claude_orders_missed_score"),
     path("api/paper/claude-orders-agents/place/", agent_views.place, name="claude_orders_agents_place"),
     path("api/paper/claude-orders-agents/run/", agent_views.run, name="claude_orders_agents_run"),
     path("api/paper/claude-orders-agents/events/", agent_views.events, name="claude_orders_agents_events"),

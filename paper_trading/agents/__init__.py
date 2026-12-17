@@ -23,7 +23,8 @@ A run (pipeline.py):
   3. finish()    - code: the Judge's BUY / SELL go through the planner, the risk manager and the exposure check;
                    approved orders are published to claude_orders_agents.json (and the Claude Orders history), and
                    every debated stock gets a journal entry.  The ideas that came close are the page's Watch list
-                   (watch.py): the side, the level in the way and which agent stopped each.
+                   (watch.py): the side, the level in the way and which agent stopped each.  Each one is kept in the
+                   database and replayed after the close - the Missed Orders page (missed.py).
   After the close the reviewer scores the day's journal and the optimizer suggests new analyst weights - shown on the
   page for approval, never applied by themselves.  A day the server was off for is reviewed the next time it runs.
 

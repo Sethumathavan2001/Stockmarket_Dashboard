@@ -28,8 +28,9 @@ target.
 The Ratio button places a recommendation the other way round: BUY for SELL, with stop loss and target swapped.  One
 recommendation can be placed in only one direction: the second would cancel the first and strand its stop-loss order.
 
-Each order carries its stock's track record from the earlier lists (claude_record.py): how many past recommendations
-ended in profit and in loss.  The page shows it beside the stock and puts the best records first.
+Each order carries its stock's track record from the earlier lists of the same page (claude_record.py): how many past
+recommendations ended in profit and in loss.  The page shows it beside the stock and puts the best records first.  The
+history page counts every page's lists, or one page's with ?source=.
 """
 import json
 from datetime import date, datetime, timedelta
@@ -114,10 +115,12 @@ def _state(account, path=None, board=claude_board):
     real = broker.placed_today(svc.today_ist())
     nse, refused = surveillance.nse_lists(), surveillance.refused_recently()
     made = _list_time(data)
+    source = claude_pnl.source_of(data)                          # the page this list belongs to: its own past lists count
     try:
-        record = claude_record.records()
+        record = claude_record.records(source)
     except Exception:                                            # the list still works without its track record
         record = {}
+    data["record_page"] = claude_pnl.page_name(source)
     for o in data["orders"]:
         o["record"] = record.get(o["code"])
         o["indices"] = _indices(o["code"])
@@ -205,6 +208,9 @@ def history(request):
     if get.get("format") == "csv":
         return _history_csv(rows, start, end, source, category)
     summary = claude_pnl.summarise(rows)
+    past = claude_pnl.picks(rows)                                # {stock: what its finished picks did}, for the counts beside it
+    for t in rows:
+        t["past"] = past.get(claude_pnl.pick_key(t["kind"], t["underlying"] if t["kind"] == "option" else t["code"]))
 
     lists_qs = ClaudeOrderList.objects.filter(session__gte=start, session__lte=end)
     if category == "options":
@@ -225,7 +231,9 @@ def history(request):
         paper = {**option_orders.placed(ids), **claude_options.placed(ids)}     # each finds only its own trades' orders
         for row in day_rows:
             opt = row.payload.get("category") == "options"
+            kind = "option" if opt else "stock"
             orders = [{**o, "paper": paper.get(o.get("id")), "trade": by_id.get(o.get("id")),
+                       "past": past.get(claude_pnl.pick_key(kind, (o.get("contract") or {}).get("symbol") if opt else o.get("code"))),
                        "replay": (opt_scored if opt else scored).get(o.get("id"))} for o in row.payload.get("orders") or []]
             lists.append({"row": row, "orders": orders, "counts": row.payload.get("counts") or {},
                           "checked": row.payload.get("checked"), "options": opt,

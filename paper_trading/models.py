@@ -208,3 +208,49 @@ class ClaudeOrderList(models.Model):
 
     class Meta:
         ordering = ["-generated"]
+
+
+class MissedOrder(models.Model):
+    """One near miss of Claude Agent Orders: an idea that came close to an order on one day and was stopped - one row per
+    day, stock and side (agents/missed.py). `sightings` has every run that had it on the Watch list; the first one is
+    where it is replayed from, the closest call gives the confidence and the reason."""
+    LISTED, DROPPED, ORDERED = "listed", "dropped", "ordered"
+    STATUS = [(LISTED, "Still on the list at the last look"), (DROPPED, "Dropped by a later run"), (ORDERED, "Ordered by a later run")]
+
+    day = models.DateField(db_index=True)
+    code = models.CharField(max_length=40)
+    name = models.CharField(max_length=200, blank=True, default="")
+    kind = models.CharField(max_length=10, default="stock")                      # stock | index
+    side = models.CharField(max_length=4)                                        # BUY | SELL
+
+    first_at = models.DateTimeField()                                            # first on the Watch list
+    first_price = models.FloatField()
+    stop_pct = models.FloatField()                                               # what it is replayed with
+    target_pct = models.FloatField()
+    planned = models.BooleanField(default=False)                                 # the planner's stop, not the smallest one
+
+    best_at = models.DateTimeField()                                             # the closest call
+    judge = models.CharField(max_length=8, blank=True, default="")               # BUY | SELL | NO_TRADE, "" = not debated
+    confidence = models.PositiveSmallIntegerField(null=True, blank=True)
+    stopped_by = models.CharField(max_length=20)                                 # agent id: judge, planner, risk ...
+    reason = models.TextField(blank=True, default="")
+    level = models.FloatField(null=True, blank=True)                             # the level in the way
+
+    status = models.CharField(max_length=8, choices=STATUS, default=LISTED)
+    status_at = models.DateTimeField()
+    sightings = models.JSONField(default=list)
+
+    result = models.CharField(max_length=6, blank=True, default="")              # profit | loss | flat, "" = not replayed yet
+    how = models.CharField(max_length=12, blank=True, default="")                # target | stop loss | square-off
+    entry = models.FloatField(null=True, blank=True)
+    exit = models.FloatField(null=True, blank=True)
+    pct = models.FloatField(null=True, blank=True)                               # of the entry, before charges
+    move_pct = models.FloatField(null=True, blank=True)                          # entry to 15:20 its way, no stop or target
+    scored_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-day", "code"]
+        constraints = [models.UniqueConstraint(fields=["day", "code", "side"], name="uniq_missed_order")]
+
+    def __str__(self):
+        return f"{self.day} {self.side} {self.code} ({self.stopped_by})"

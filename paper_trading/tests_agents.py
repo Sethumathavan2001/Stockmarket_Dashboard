@@ -14,7 +14,7 @@ from django.urls import reverse
 from prediction.market_time import IST
 
 from . import services as svc
-from .agents import analysts, config, data, gates, learning, pipeline, risk, watch
+from .agents import analysts, config, data, gates, learning, missed, pipeline, risk, watch
 from .agents import claude as cl
 from .agents import indicators as ind
 from .agents import regime as rg
@@ -663,6 +663,158 @@ class WatchTests(TempDirMixin, SimpleTestCase):
         self.assertEqual([r["code"] for r in w["watch"]], ["CCC.NS"])
         self.assertEqual((w["runs"], w["orders"], w["last_orders"], w["last"]), (2, 1, 1, NOW.isoformat()))
         self.assertEqual(watch.today(NOW + timedelta(days=1))["watch"], [])
+
+
+class MissedOrderTests(TempDirMixin, BaseCase):
+    """The near misses kept in the database, their replay and the Missed Orders page."""
+    WALL = {"valid": False, "entry": 100.0, "stop_loss": 101.0, "target_1": 99.0, "target_2": None, "stop_pct": 1.0}
+
+    def setUp(self):
+        super().setUp()
+        self.temp_dirs()
+        missed._tried.update(key=None, at=None)
+
+    stock = WatchTests.stock
+
+    def run_at(self, hour, *stocks, minute=0, **over):
+        t = NOW.replace(hour=hour, minute=minute)
+        run = {"id": t.strftime("%Y%m%d-%H%M%S"), "started": t.isoformat(), "finished": t.isoformat(), "status": "decided",
+               "orders": 0, "stocks": list(stocks), **over}
+        missed.record(run)
+        return run
+
+    def row(self, code="AAA.NS", side="SELL"):
+        from .models import MissedOrder
+        return MissedOrder.objects.get(code=code, side=side)
+
+    def bars(self, *closes, start=time(10, 0)):
+        t0 = datetime.combine(NOW.date(), start, tzinfo=IST)
+        return [(t0 + timedelta(minutes=5 * i), c, c + 0.1, c - 0.1, c) for i, c in enumerate(closes)]
+
+    def test_a_row_keeps_every_run_and_the_closest_call(self):
+        self.run_at(10, self.stock("AAA.NS", confidence=57), self.stock("FAR.NS", confidence=30))
+        self.run_at(11, self.stock("AAA.NS", "SELL", 61, vetoed="planner", plan=self.WALL))
+        self.run_at(12, self.stock("AAA.NS", confidence=55))
+        r = self.row()
+        self.assertEqual((r.day, r.first_at, r.first_price), (NOW.date(), NOW.replace(hour=10), 100.0))
+        self.assertEqual((r.judge, r.confidence, r.stopped_by, r.level, r.best_at), ("SELL", 61, "planner", 99.0, NOW))
+        self.assertEqual((r.status, len(r.sightings)), (r.LISTED, 3))
+        self.assertEqual((r.planned, r.stop_pct, r.target_pct), (False, 0.8, 1.6))       # no plan yet when it was first listed
+        self.assertEqual(type(r).objects.count(), 1)
+
+    def test_dropped_then_ordered(self):
+        self.run_at(10, self.stock("AAA.NS", confidence=57), self.stock("BBB.NS", confidence=57))
+        self.run_at(11, self.stock("AAA.NS", confidence=40), self.stock("BBB.NS", "SELL", 66, final="SELL"))
+        self.run_at(12, self.stock("AAA.NS", confidence=30), self.stock("BBB.NS", confidence=56))
+        a, b = self.row(), self.row("BBB.NS")
+        self.assertEqual((a.status, a.status_at), (a.DROPPED, NOW))                        # when it first fell off
+        self.assertEqual((b.status, b.status_at), (b.ORDERED, NOW))                        # ordered stays ordered
+        self.run_at(13, self.stock("AAA.NS", confidence=58))
+        self.assertEqual(self.row().status, a.LISTED)                                      # back on the list
+        out = missed.history(NOW.date(), NOW.date())
+        self.assertEqual([x.code for x in out["days"][0]["rows"]], ["AAA.NS"])             # an ordered one wasn't missed
+
+    def test_recording_again_changes_nothing_and_a_new_decision_replaces_the_old(self):
+        runs = [self.run_at(10, self.stock("AAA.NS", confidence=57)), self.run_at(11, self.stock("AAA.NS", confidence=40))]
+        before = {f.name: getattr(self.row(), f.name) for f in self.row()._meta.fields}
+        for r in runs:
+            missed.record(r)
+        self.assertEqual({f.name: getattr(self.row(), f.name) for f in self.row()._meta.fields}, before)
+        self.run_at(10, self.stock("AAA.NS", confidence=20))                               # the first run decided again
+        self.assertEqual(type(self.row_or_none()), type(None))
+
+    def row_or_none(self, code="AAA.NS"):
+        from .models import MissedOrder
+        return MissedOrder.objects.filter(code=code).first()
+
+    def test_undecided_and_option_runs_are_left_out(self):
+        self.run_at(10, self.stock("AAA.NS", confidence=57), status="analysed")
+        self.run_at(11, self.stock("AAA.NS", confidence=57), mode="options")
+        self.assertIsNone(self.row_or_none())
+
+    def test_replayed_from_the_first_listing(self):
+        self.run_at(10, self.stock("AAA.NS", confidence=57), self.stock("BBB.NS", "SELL", 62, vetoed="planner", plan=self.WALL),
+                    self.stock("NONE.NS", confidence=57), self.stock("IDX.IDX", confidence=57, side="BULL") | {"kind": "index"}, minute=2)
+        data_ = {"AAA.NS": self.bars(90, 100, 99, 98, 97), "BBB.NS": self.bars(90, 100, 101.2, 95), "NONE.NS": [],
+                 "IDX.IDX": self.bars(90, 100, 100.2, 100.3)}
+        asked = []
+
+        def bars(code, day):
+            asked.append((code, day))
+            return data_[code]
+        self.assertEqual(missed.score(NOW.replace(hour=15, minute=34), bars=bars), {"scored": 0, "left": 0})    # not closed yet
+        done = missed.score(NOW.replace(hour=15, minute=36), bars=bars)
+        self.assertEqual((done, len(asked)), ({"scored": 3, "left": 1}, 4))
+        a, b, i = self.row(), self.row("BBB.NS"), self.row("IDX.IDX", "BUY")
+        self.assertEqual((a.result, a.how, a.entry, a.exit, a.pct, a.move_pct), ("profit", "target", 100, 98.4, 1.6, 3.0))
+        self.assertEqual((b.result, b.how, b.pct, b.move_pct, b.planned), ("loss", "stop loss", -1.0, 5.0, True))
+        self.assertEqual((i.result, i.how, i.stop_pct, i.target_pct), ("profit", "square-off", 0.35, 0.7))
+        self.assertEqual(self.row("NONE.NS").result, "")                                   # tried again later
+        self.assertEqual(missed.score(NOW.replace(hour=15, minute=40), bars=bars), {"scored": 0, "left": 1})
+        self.run_at(9, self.stock("AAA.NS", confidence=55), minute=40)                     # an earlier first listing: replay again
+        self.assertEqual((self.row().result, self.row().pct, self.row().scored_at), ("", None, None))
+
+    def test_a_decided_run_is_saved_and_a_failure_does_not_stop_it(self):
+        run = {"id": "20261202-110000", "started": NOW.isoformat(), "status": "analysed", "stocks": []}
+        answers_ = {"bull": {}, "bear": {}, "devil": {}, "judge": {}}
+        with mock.patch.object(pipeline.missed, "record", side_effect=RuntimeError("locked")) as rec, self.assertLogs(pipeline.log, "ERROR"):
+            out = pipeline.finish(run, answers_, by="test", now=NOW, acct={"positions": []})
+        rec.assert_called_once_with(out)
+        self.assertEqual(pipeline.load_run()["status"], "decided")
+        rec.reset_mock()
+        with mock.patch.object(pipeline.missed, "record") as rec:
+            pipeline.finish(run, answers_, by="test", publish=False, save=False, now=NOW, acct={"positions": []})
+        rec.assert_not_called()                                                            # a dry run
+
+    def test_after_the_close_the_day_is_read_again_and_scored_once(self):
+        run = self.run_at(10, self.stock("AAA.NS", confidence=57))
+        pipeline.save_run(run)
+        self.row().delete()                                                                # as if the save had failed
+        with mock.patch.object(missed, "score", return_value={"scored": 1, "left": 0}) as score:
+            self.assertEqual(missed.maybe_score(NOW.replace(hour=15, minute=36)), {"scored": 1, "left": 0})
+            self.assertIsNone(missed.maybe_score(NOW.replace(hour=15, minute=50)))
+            self.assertIsNotNone(missed.maybe_score(NOW.replace(hour=16, minute=10)))
+        self.assertEqual(score.call_count, 2)
+        self.assertIsNotNone(self.row_or_none())
+        self.assertFalse(missed.scoring())
+
+    def test_the_page_its_filters_and_the_score_button(self):
+        url = reverse("paper_trading:claude_orders_missed")
+        with mock.patch.object(svc, "today_ist", return_value=NOW.date()):
+            self.assertContains(self.client.get(url), "Nothing saved yet")
+            self.run_at(10, self.stock("AAA.NS", confidence=57), self.stock("BBB.NS", "BUY", 62, "BULL", vetoed="planner", plan=self.WALL),
+                        self.stock("GONE.NS", "SELL", 70, vetoed="planner", plan=self.WALL))
+            self.run_at(11, self.stock("GONE.NS", "SELL", 70, final="SELL"))
+            r = self.client.get(url)
+            self.assertContains(r, "Missed Orders")
+            self.assertEqual([x.code for x in r.context["days"][0]["rows"]], ["BBB.NS", "AAA.NS"])
+            self.assertEqual([(a["id"], a["count"]) for a in r.context["agents"]], [("judge", 1), ("planner", 1)])
+            self.assertEqual((r.context["range"], r.context["total"]["count"]), ("month", 2))
+            for q, codes in (("side=SELL", ["AAA.NS"]), ("by=planner", ["BBB.NS"]), ("side=SELL&by=planner", []),
+                             ("range=week&side=x&by=y", ["BBB.NS", "AAA.NS"]), ("range=custom&from=2026-11-01&to=2026-11-30", []),
+                             ("range=custom&from=oops&to=oops", ["BBB.NS", "AAA.NS"])):
+                r = self.client.get(f"{url}?{q}")
+                self.assertEqual(r.status_code, 200, q)
+                self.assertEqual([x.code for d in r.context["days"] for x in d["rows"]], codes, q)
+        score_url = reverse("paper_trading:claude_orders_missed_score")
+        self.assertEqual(self.client.get(score_url).json(), {"started": False, "running": False})
+        with mock.patch.object(missed, "start_score", return_value=True) as start:
+            self.assertTrue(self.client.post(score_url).json()["started"])
+        start.assert_called_once_with()
+
+    def test_the_command_reads_the_saved_runs(self):
+        from io import StringIO
+
+        from django.core.management import CommandError, call_command
+        pipeline.save_run(self.run_at(10, self.stock("AAA.NS", confidence=57)))
+        self.row().delete()
+        out = StringIO()
+        with mock.patch.object(missed, "score", return_value={"scored": 0, "left": 1}):
+            call_command("missed_orders", "--date", "2026-12-02", stdout=out)
+            call_command("missed_orders", stdout=out)
+        self.assertIn("Runs read: 1 | missed orders kept: 1", out.getvalue())
+        with self.assertRaises(CommandError):
+            call_command("missed_orders", "--date", "yesterday")
 
 
 class EventTests(TempDirMixin, SimpleTestCase):

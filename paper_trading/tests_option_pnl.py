@@ -175,7 +175,7 @@ class PnlTests(TempFiles, TestCase):
             generated=at("10:00") + timedelta(microseconds=7), session=DAY, count=1,
             payload={"source": "Signal board", "orders": [{"id": "s-AAA", "code": "AAA.NS", "name": "AAA", "side": "BUY",
                                                           "stop_pct": 1, "target_pct": 2}]})
-        res = lambda entry, exit_, how: {"result": "x", "entry": entry, "exit": exit_, "how": how, "pct": 0}
+        res = lambda entry, exit_, how: {"result": "profit" if how == "target" else "loss", "entry": entry, "exit": exit_, "how": how, "pct": 0}
         claude_option_record._save({"sopt-board-1-a": res(10.0, 14.0, "target"), "sopt-board-1-b": None,
                                     "sopt-board-2-a": res(10.0, 8.0, "stop loss"), "sopt-chat-a": res(12.0, 9.6, "stop loss"),
                                     "opt-sample": res(50.0, 60.0, "target"), "opt-rec": res(40.0, 30.0, "target")})
@@ -228,6 +228,8 @@ class PnlTests(TempFiles, TestCase):
             r = self.client.get(url, {**q, "category": "options"})
             self.assertEqual(r.status_code, 200)
             self.assertEqual((r.context["total"]["trades"], r.context["category_label"]), (3, "Options"))
+            past = r.context["day_trades"][0]["past"]                           # AAA's options of every page, under the stock
+            self.assertEqual([(p["page"], p["profit"], p["loss"]) for p in past["pages"]], [("Claude Order", 1, 0), ("Agent", 0, 1)])
             html = r.content.decode()
             for text in ("AAA 29 Dec 1000 CE", "Call buy for BUY AAA", "Replayed, 1 lot", "sample, not counted",
                          'title="Counted from the first list of the day that had it">repeat', "Show:"):

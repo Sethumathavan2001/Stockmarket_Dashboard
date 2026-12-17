@@ -247,8 +247,10 @@
       <tbody id="rows"></tbody>
     </table></div>
     <div class="note">
-      {% if v2 %}Under each stock: how it did <b>bought</b> and <b>shorted</b> at the moments earlier lists picked it (every past pick
-      replayed both ways), and what the history expects of this order. Within SELL and BUY, the best record on the order's side comes first.<br>{% endif %}
+      Under each stock: how many of <b>this page's own</b> earlier recommendations of it ended in <b>profit</b> and in <b>loss</b>. Lists of
+      the other pages are not counted here; the <a href="{% url 'paper_trading:claude_orders_history' %}">history page</a> counts every page's.
+      {% if v2 %}Then how it did <b>bought</b> and <b>shorted</b> at the moments this page picked it (every past pick replayed both ways), and what the
+      history expects of this order. Within SELL and BUY, the best record on the order's side comes first.{% else %}Within SELL and BUY, the best record comes first.{% endif %}<br>
       Each stock has three rows: <b>Paper Trading 2</b> (practice) and the two <b>real Angel One accounts</b>, Vivek and Sethu. Quantity,
       stop loss and target are editable per row. <b>Default quantity splits each wallet across that side's orders</b>:
       wallet × leverage ÷ number of SELL (or BUY) stocks in the list ÷ live price - leverage 1 for
@@ -271,7 +273,8 @@
   </div>
 {% if agents %}
   <div class="card" id="agWatchCard">
-    <div class="card-head"><span class="card-title">Watch list · today's near misses</span><span class="co" id="agWatchInfo"></span></div>
+    <div class="card-head"><span class="card-title">Watch list · today's near misses</span><span class="co" id="agWatchInfo"></span>
+      <a class="btn ghost" style="margin-left:auto" href="{% url 'paper_trading:claude_orders_missed' %}" title="Every near miss of the earlier days too, and how each one would have done">All missed orders →</a></div>
     <div class="table-wrap"><table>
       <thead><tr><th>Stock</th><th>Side</th><th class="num">Price then</th><th>Level in the way</th><th class="num">Stop</th>
         <th class="num">Judge</th><th>Stopped by</th><th>Why</th></tr></thead>
@@ -289,7 +292,9 @@
     <div class="card-head"><span class="card-title">Learning from history · which stocks paid bought, which paid shorted</span><span class="co" id="learnSpan"></span></div>
     <div id="learnTest"></div>
     <div class="learn-grid" id="learnGrid"></div>
-    <div class="note">Every finished Claude Orders pick (both versions) is replayed on that day's 5-minute candles from Angel One twice: as
+    <div class="note"><b>Best stocks</b> counts this page's own picks; <b>BUY or short, by page</b> counts each page's own. The rating, its test and
+      each signal's record learn from every page's picks together.
+      Every finished Claude Orders pick (of every page) is replayed on that day's 5-minute candles from Angel One twice: as
       recommended, and reversed with stop loss and target swapped (what Ratio places). Entry at the first candle after the list, out at
       the stop loss, the target or 15:20; each stock, side and day counts once; charges not included. The <b>rating</b> of a new pick is
       its side's average moved by how its signals did on that side before, each pulled to the side's average when seen on few trades.
@@ -320,7 +325,7 @@ let W = {};                                   // wallets
 let RATIO = false;                            // the Ratio button: every order reversed, stop loss and target swapped
 const reversed = (o) => ({ ...o, side: o.side === 'BUY' ? 'SELL' : 'BUY', stop_pct: o.target_pct, target_pct: o.stop_pct, stop: o.target, target: o.stop, ratio: true, rec_side: o.side });
 const orders = () => RATIO ? ST.orders.map(reversed) : ST.orders;
-// the stock's past recommendations: profit / loss counts.  Ratio reverses every trade, so profit and loss swap.
+// the stock's past recommendations on this page: profit / loss counts.  Ratio reverses every trade, so profit and loss swap.
 const record = (o) => !o.record ? null : o.ratio ? { ...o.record, profit: o.record.loss, loss: o.record.profit } : o.record;
 const IS_V2 = {{ v2|yesno:"true,false" }};
 const IS_CHAT = {{ chat|yesno:"true,false" }};
@@ -342,7 +347,7 @@ function bothWaysTag(o) {
     return `<div class="${s === o.side ? 'on' : ''}">${word} ${body}</div>`;
   };
   const h = o.history;
-  const tip = 'Every earlier pick of this stock replayed both ways on 5-minute candles: bought and sold short, with the pick\'s stop loss and '
+  const tip = `Every earlier ${ST.record_page} pick of this stock replayed both ways on 5-minute candles: bought and sold short, with the pick's stop loss and `
     + 'target (swapped when reversed), out at 15:20. Profit / loss count and average % a trade; charges not included. '
     + 'Expects: the history\'s rating of this recommendation from how its side and signals did before.';
   return `<div class="both" title="${esc(tip)}">${line('BUY', 'Bought')}${line('SELL', 'Shorted')}`
@@ -351,11 +356,11 @@ function bothWaysTag(o) {
 }
 function recordTag(o) {
   const r = record(o);
-  if (!r) return '<div class="record none" title="No earlier recommendation of this stock has finished yet">No past record</div>';
+  if (!r) return `<div class="record none" title="No earlier ${esc(ST.record_page)} recommendation of this stock has finished yet. Other pages' lists are not counted here.">No past record on this page</div>`;
   const span = r.from === r.to ? r.from : `${r.from} to ${r.to}`;
-  const tip = `Earlier Claude Orders recommendations of this stock (${span})${o.ratio ? ', reversed as Ratio would place them' : ''}: `
+  const tip = `Earlier ${ST.record_page} recommendations of this stock (${span})${o.ratio ? ', reversed as Ratio would place them' : ''}: `
     + `${r.profit} ended in profit, ${r.loss} in loss${r.flat ? `, ${r.flat} flat` : ''}. Replayed on 5-minute candles from the first candle after each list, `
-    + 'its stop loss and target, out at 15:20. Each stock and side counts once a day. Charges not included.';
+    + 'its stop loss and target, out at 15:20. Each stock and side counts once a day. Charges not included. Other pages\' lists are not counted here.';
   return `<div class="record" title="${esc(tip)}"><span class="p">\u2714 ${r.profit} profit</span><span class="l">\u2716 ${r.loss} loss</span></div>`;
 }
 // the NSE indices the stock is in: broad ones grey, sector ones blue
@@ -721,7 +726,7 @@ function accountRow(o, a, first, last) {
   const moves = cmp == null ? '<div class="co">live</div>'
     : pct(o.price_at, 'since entry') + pct(PREV[o.code], 'vs prev close') + pct(OPEN[o.code], 'vs day open');
   const head = first ? `
-    <td class="stock top ${side}" rowspan="3"><div class="sym" data-chart="${esc(o.id)}" tabindex="0" title="Hover for today's chart">${esc(o.code.replace('.NS', ''))}</div>${IS_V2 ? bothWaysTag(o) : recordTag(o)}<div class="co">${esc(o.name)}</div><div class="co">${esc(o.sector)}</div>
+    <td class="stock top ${side}" rowspan="3"><div class="sym" data-chart="${esc(o.id)}" tabindex="0" title="Hover for today's chart">${esc(o.code.replace('.NS', ''))}</div>${recordTag(o)}${IS_V2 ? bothWaysTag(o) : ''}<div class="co">${esc(o.name)}</div><div class="co">${esc(o.sector)}</div>
       ${o.caution ? `<div class="caution" title="${esc(o.caution)}">⚠ ${esc(o.caution)} Real orders ask for your consent to the exchange's caution.</div>` : ''}
       <div class="status"><a href="${URLS.candle}?company=${encodeURIComponent(o.code)}">Candle Predictor</a></div></td>
     <td class="top" rowspan="3"><span class="pill ${side}">${o.side}</span> <span class="pill conv ${o.conviction === 'Higher' ? 'high' : ''}">${esc(o.conviction)}</span>
@@ -750,7 +755,7 @@ function renderLearn() {
   if (!card) return;
   card.hidden = !L;
   if (!L) return;
-  $('learnSpan').textContent = L.trades ? `${L.trades} past picks over ${L.days} days (${L.from} to ${L.to})${L.one_way ? `, ${L.one_way} not yet replayed reversed` : ''}` : '';
+  $('learnSpan').textContent = L.trades ? `${L.own_trades} past picks of this page · ${L.trades} of every page over ${L.days} days (${L.from} to ${L.to})${L.one_way ? `, ${L.one_way} not yet replayed reversed` : ''}` : '';
   const t = L.test;
   const cell = (x) => x && x.n ? `<td class="num">${x.n}</td><td class="num">${x.win}%</td><td class="num ${x.avg > 0 ? 'up' : x.avg < 0 ? 'down' : ''}">${sp(x.avg, 3)}</td>`
     : '<td class="num">0</td><td class="num">—</td><td class="num">—</td>';
@@ -770,10 +775,10 @@ function renderLearn() {
   const sig = L.signals.filter((r) => r.BUY.n + r.SELL.n >= 5).slice(0, 14)
     .map((r) => `<tr><td>${esc(r.signal)}</td>${cell(r.BUY)}${cell(r.SELL)}</tr>`).join('');
   $('learnGrid').innerHTML = `
-    <div><h4>Best stocks to buy</h4>${stockTable(L.best_buy, 'bought')}</div>
-    <div><h4>Best stocks to short</h4>${stockTable(L.best_sell, 'shorted')}</div>
-    <div><h4>BUY or short, by version</h4><table><thead><tr><th>Version</th><th>Placed</th>${head3}</tr></thead><tbody>${ver}</tbody></table></div>
-    <div class="wide"><h4>Each signal's record</h4><table><thead><tr><th>Signal</th><th class="num">BUY trades</th><th class="num">Profit</th><th class="num">Avg</th>
+    <div><h4>Best stocks to buy · this page's picks</h4>${stockTable(L.best_buy, 'bought')}</div>
+    <div><h4>Best stocks to short · this page's picks</h4>${stockTable(L.best_sell, 'shorted')}</div>
+    <div><h4>BUY or short, by page</h4><table><thead><tr><th>Page</th><th>Placed</th>${head3}</tr></thead><tbody>${ver}</tbody></table></div>
+    <div class="wide"><h4>Each signal's record · every page's picks</h4><table><thead><tr><th>Signal</th><th class="num">BUY trades</th><th class="num">Profit</th><th class="num">Avg</th>
       <th class="num">SELL trades</th><th class="num">Profit</th><th class="num">Avg</th></tr></thead><tbody>${sig}</tbody></table></div>`;
 }
 let pendingRender = false;

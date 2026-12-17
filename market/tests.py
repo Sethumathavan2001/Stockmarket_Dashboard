@@ -17,7 +17,7 @@ from .models import Company
 
 NSE = {"timestamp": "19-Oct-2026 13:46", "data": [
     {"index": "NIFTY 50", "last": 22861.7, "variation": -284.45, "percentChange": -1.23, "open": 23150.85, "high": 23160,
-     "low": 22840, "previousClose": 23146.15, "advances": 5, "declines": 45},
+     "low": 22840, "previousClose": 23146.15, "advances": "5", "declines": "44", "unchanged": "1"},
     {"index": "INDIA VIX", "last": 14.87, "variation": 0.81, "percentChange": 5.7, "previousClose": 14.06},
     {"index": "NIFTY SOMETHING ELSE", "last": 1},
 ]}
@@ -27,9 +27,16 @@ SENSEX = pd.DataFrame({"Open": [74000.0, 74700.0], "High": [74900.0, 74800.0], "
                                               pd.Timestamp.now(tz="Asia/Kolkata")]))
 
 
+BSE_BREADTH = [{"Sens_ind": "BSE SENSEX 50", "UP": "17", "DN": "33", "UC": "0"},
+               {"Sens_ind": "BSE SENSEX", "UP": "8", "DN": "21", "UC": "1"}]
+
+
 class IndicesTests(TestCase):
     def setUp(self):
         cache.clear()
+        bse = mock.patch("market.indices._bse_breadth_rows", return_value=BSE_BREADTH)
+        self.bse = bse.start()
+        self.addCleanup(bse.stop)
 
     def test_strip_data(self):
         with mock.patch("news.fetch._nse_json", return_value=NSE), \
@@ -57,12 +64,35 @@ class IndicesTests(TestCase):
         nifty = next(i for i in d["indices"] if i["short"] == "NIFTY 50")
         self.assertTrue(nifty["stale"])
 
+    def test_advances_and_declines(self):
+        with mock.patch("news.fetch._nse_json", return_value=NSE), \
+             mock.patch("prediction.datasets._yahoo", return_value=SENSEX):
+            rows = {i["short"]: i for i in self.client.get("/api/market/indices/").json()["indices"]}
+        counts = lambda i: (i["advances"], i["declines"], i["unchanged"])
+        self.assertEqual(counts(rows["NIFTY 50"]), (5, 44, 1))
+        self.assertEqual(counts(rows["SENSEX"]), (8, 21, 1))                    # its own row, not SENSEX 50's
+        self.assertEqual(counts(rows["INDIA VIX"]), (None, None, None))         # holds no stocks
+
+    def test_bse_failing_leaves_the_strip_whole_and_is_not_asked_every_time(self):
+        self.bse.side_effect = RuntimeError("BSE refused")
+        with mock.patch("news.fetch._nse_json", return_value=NSE), \
+             mock.patch("prediction.datasets._yahoo", return_value=SENSEX):
+            d = indices.live_indices()
+            cache.delete(indices.CACHE_KEY)
+            indices.live_indices()
+        sensex = next(i for i in d["indices"] if i["short"] == "SENSEX")
+        self.assertEqual(sensex["last"], 73800.0)
+        self.assertIsNone(sensex.get("advances"))
+        self.assertEqual(d["errors"], [])
+        self.assertEqual(self.bse.call_count, 1)
+
     def test_navbar_menus_and_strip_on_every_page(self):
         r = self.client.get("/news/")
         self.assertContains(r, 'id="siteTicker"')
         self.assertContains(r, ">Data")
         self.assertContains(r, "<b>Paper Trading 2</b>")
         self.assertContains(r, "/api/market/indices/")
+        self.assertContains(r, 'id="siteIxAd"')                                 # advances / declines above the popup chart
 
 
 class IndexChartTests(TestCase):

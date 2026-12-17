@@ -17,7 +17,7 @@ from django.db import close_old_connections
 from ai_prediction import agent
 from prediction.market_time import IST, get_market_status
 
-from . import analysts, config, data, gates, learning, risk, watch
+from . import analysts, config, data, gates, learning, missed, risk, watch
 from . import claude as cl
 from . import components as cp
 from . import indexes as ix
@@ -387,6 +387,10 @@ def finish(run, answers, by, cost=None, publish=True, save=True, now=None, acct=
         learning.add_journal(datetime.fromisoformat(run["started"]).date(),
                              [learning.journal_entry(run, s) for s in run["stocks"] if s.get("debated")])
         save_run(run)
+        try:
+            missed.record(run)                                 # the near misses, for the Missed Orders page
+        except Exception:                                      # noqa: BLE001 - read again from the run file after the close
+            log.exception("agents: near misses not saved")
     return run
 
 
