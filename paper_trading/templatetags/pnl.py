@@ -63,3 +63,33 @@ def pct(value, places=2):
     if not float(text[:-1]):
         return text
     return ("+" if x > 0 else "−") + text
+
+
+@register.filter
+def signed(value):
+    """{{ n|signed }} -> +3, −2, 0 (a count's change)."""
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    text = f"{abs(x):g}"
+    return ("+" + text) if x > 0 else ("−" + text) if x < 0 else "0"
+
+
+@register.filter
+def held(minutes):
+    """{{ t.held|held }} -> 1h 05m, 25m; — for no value."""
+    try:
+        m = int(minutes)
+    except (TypeError, ValueError):
+        return "—"
+    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+@register.filter
+def num2(value):
+    """{{ x|num2 }} -> 1.00 (a stop or target %); — for no value."""
+    try:
+        return f"{float(value):.2f}"
+    except (TypeError, ValueError):
+        return "—"

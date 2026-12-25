@@ -6,6 +6,14 @@
 <title>Claude Orders · Profit and Loss</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<script>
+  /* the view (₹ amount or % ratio) before the page paints: ?view=pct|amount, else the one last picked */
+  (function(){ try {
+    var q = new URLSearchParams(location.search).get('view');
+    if (q === 'pct' || q === 'amount') localStorage.setItem('pnlView', q);
+    if (localStorage.getItem('pnlView') === 'pct') document.documentElement.classList.add('pct');
+  } catch (e) {} })();
+</script>
 <style>
   :root{
     --navy-900:#0B2545; --navy-800:#123B7A; --blue-600:#2F6FED; --blue-50:#EEF3FF; --blue-100:#DCE6FF;
@@ -13,6 +21,7 @@
     --green:#12B76A; --green-dark:#0A8A54; --green-bg:#E7F8F0; --red:#E5484D; --red-dark:#C93A3F; --red-bg:#FDECEC;
     --amber:#B45309; --amber-bg:#FEF3E0;
     --up1:#A6E3C8; --up2:#45C08A; --up3:#0A8A54; --dn1:#F7B9BA; --dn2:#EC6D70; --dn3:#C93A3F;
+    --xl-navy:#1F3864; --xl-grid:#D9D9D9; --xl-up:#E2EFDA; --xl-down:#FCE4E4;
     --radius:14px; --shadow:0 1px 2px rgba(16,24,40,.04),0 2px 6px rgba(16,24,40,.05);
   }
   *{ box-sizing:border-box; }
@@ -118,14 +127,25 @@
   .tabs button + button{ border-left:1px solid var(--border); }
   .tabs button.on{ background:var(--blue-50); color:var(--blue-600); font-weight:600; }
   .panel{ display:none; } .panel.on{ display:block; }
-  .table-wrap{ overflow-x:auto; margin:0 22px 18px; border:1px solid var(--border); border-radius:10px; }
-  table{ width:100%; border-collapse:collapse; font-size:13.5px; }
-  thead th{ text-align:left; font-weight:500; font-size:13px; color:#344054; padding:12px 16px; background:var(--panel); border-bottom:1px solid var(--border); white-space:nowrap; }
-  tbody td{ padding:11px 16px; border-bottom:1px solid var(--line); vertical-align:middle; }
-  tbody tr:last-child td{ border-bottom:0; }
-  tbody tr:hover td{ background:#FAFBFD; }
-  tfoot td{ padding:11px 16px; border-top:1px solid var(--border); background:var(--panel); font-weight:700; }
-  td.num, th.num{ text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  /* tables: the look of the Excel reports - navy header, thin grey grid, profit cells green and loss cells pink */
+  .table-wrap{ overflow-x:auto; margin:0 22px 18px; border:1px solid #C9D1DD; border-radius:6px; }
+  table{ width:100%; border-collapse:collapse; font-family:Arial,'Inter',sans-serif; font-size:13px; color:#1F2937; }
+  thead th{ text-align:center; font-weight:700; font-size:12.5px; color:#fff; padding:9px 10px; background:var(--xl-navy); border:1px solid #2C4A80;
+            border-top:0; white-space:nowrap; vertical-align:middle; letter-spacing:.01em; }
+  thead th:first-child{ border-left:0; } thead th:last-child{ border-right:0; }
+  tbody td{ padding:8px 10px; border:1px solid var(--xl-grid); vertical-align:middle; }
+  tbody tr td:first-child{ border-left:0; } tbody tr td:last-child{ border-right:0; } tbody tr:last-child td{ border-bottom:0; }
+  tbody tr:hover td{ background:#F5F8FD; }
+  td.up{ background:var(--xl-up); color:#0B5D2E; } td.down{ background:var(--xl-down); color:#C00000; }
+  tbody tr:hover td.up{ background:#D3E8C7; } tbody tr:hover td.down{ background:#F8D3D3; }
+  tfoot td{ padding:9px 10px; border:1px solid var(--xl-grid); border-top:2px solid var(--xl-navy); background:#F2F4F8; font-weight:700; }
+  tfoot td:first-child{ border-left:0; } tfoot td:last-child{ border-right:0; }
+  td.num, th.num{ font-variant-numeric:tabular-nums; white-space:nowrap; } td.num{ text-align:right; }
+  .sd{ font-weight:700; } .sd.BUY{ color:#00803C; } .sd.SELL{ color:#C00000; }
+  td.c{ text-align:center; white-space:nowrap; }
+  .dense table{ font-size:12.5px; } .dense thead th{ padding:8px 6px; font-size:12px; } .dense tbody td{ padding:6px 7px; }
+  .dense .rec{ margin-top:1px; font-size:11px; } .dense .sub{ font-size:11px; }
+  .dense .sub.nw{ max-width:190px; overflow:hidden; text-overflow:ellipsis; }
   td a.lnk{ color:var(--navy-800); text-decoration:underline; text-underline-offset:3px; }
   .bar{ display:inline-block; height:6px; border-radius:3px; vertical-align:middle; margin-left:8px; }
   .sub{ font-size:11.5px; color:var(--text-muted); margin-top:2px; }
@@ -163,6 +183,84 @@
   .note{ font-size:12.5px; color:var(--text-muted); line-height:1.65; padding:14px 22px 18px; }
   .note b{ color:#344054; }
 
+  /* ---- the two views: ₹ amount (default) and % ratio */
+  html:not(.pct) .v-pct, html.pct .v-amt{ display:none !important; }
+  .vtoggle{ display:inline-flex; align-items:center; gap:2px; padding:3px; border:1px solid var(--border); border-radius:10px; background:var(--panel);
+            cursor:pointer; font:600 13px 'Inter',sans-serif; }
+  .vtoggle span{ padding:6px 13px; border-radius:7px; color:var(--text-muted); white-space:nowrap; transition:background .15s, color .15s, box-shadow .15s; }
+  .vtoggle .t-amt{ background:#fff; color:var(--navy-800); box-shadow:0 1px 2px rgba(16,24,40,.10); }
+  html.pct .vtoggle .t-amt{ background:transparent; color:var(--text-muted); box-shadow:none; }
+  html.pct .vtoggle .t-pct{ background:var(--blue-600); color:#fff; box-shadow:0 1px 3px rgba(47,111,237,.35); }
+  .vtoggle:hover span:not(.t-amt){ color:var(--navy-800); } html.pct .vtoggle:hover .t-amt{ color:var(--navy-800); }
+  .vtoggle:focus-visible{ outline:2px solid var(--blue-600); outline-offset:2px; }
+  .badge{ display:inline-block; vertical-align:3px; margin-left:8px; font-size:11px; font-weight:700; letter-spacing:.04em; padding:2px 8px; border-radius:6px;
+          background:var(--blue-50); color:var(--blue-600); }
+  .tile .big.xl{ font-size:24px; letter-spacing:-.01em; }
+  .mon-f .mpct{ font-size:13.5px; font-weight:700; }
+  .pct-cell{ font-weight:700; font-size:14px; }
+  .cnt{ display:block; font-size:11px; font-weight:500; color:var(--text-muted); margin-top:1px; }
+  td.barcell{ width:190px; padding-left:6px; }
+  /* a P&L bar from the middle: profit to the right, loss to the left, the biggest one in the table half the width */
+  .dbar{ position:relative; display:block; width:170px; height:8px; border-radius:4px; background:#F1F4F8; }
+  .dbar::after{ content:''; position:absolute; left:50%; top:-3px; bottom:-3px; width:1px; background:#C8D0DC; }
+  .dbar i{ position:absolute; top:0; bottom:0; width:calc(var(--w, 0) * .5%); }
+  .dbar i.up{ left:50%; background:var(--up2); border-radius:0 4px 4px 0; } .dbar i.down{ right:50%; background:var(--dn2); border-radius:4px 0 0 4px; }
+  tr.sel td{ background:#F5F8FF; } tr.sel td:first-child{ box-shadow:inset 3px 0 0 var(--blue-600); }
+  .exit{ display:inline-flex; align-items:center; gap:6px; font-size:12.5px; color:#344054; white-space:nowrap; }
+  .exit i{ width:7px; height:7px; border-radius:50%; background:#B9C2D0; }
+  .exit.target i{ background:var(--green); } .exit.stop i{ background:var(--red); } .exit.sq i{ background:#94A3B8; }
+  .foot{ font-size:12px; color:var(--text-muted); padding:4px 22px 18px; }
+  details.howto{ margin:6px 22px 18px; border:1px solid var(--line); border-radius:10px; background:var(--panel); }
+  details.howto > summary{ cursor:pointer; padding:10px 14px; font-size:12.5px; font-weight:600; color:#344054; list-style:none; }
+  details.howto > summary::-webkit-details-marker{ display:none; }
+  details.howto > summary::before{ content:'▸ '; color:var(--text-muted); } details.howto[open] > summary::before{ content:'▾ '; }
+  details.howto .note{ padding:0 14px 14px; }
+
+  /* ---- what-if */
+  .whatif{ padding:16px 22px 18px; border-left:4px solid #C9D1DD; }
+  .whatif.on{ border-left-color:var(--blue-600); box-shadow:0 0 0 1px #B9CCFB, var(--shadow); }
+  .wi-top{ display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:6px 16px; }
+  .wi-title{ font-size:15px; font-weight:700; color:var(--navy-900); display:flex; align-items:center; gap:8px; }
+  .wi-tag{ font-size:10.5px; font-weight:700; letter-spacing:.06em; padding:3px 8px; border-radius:6px; background:#F1F3F7; color:#475467; }
+  .whatif.on .wi-tag{ background:var(--blue-600); color:#fff; }
+  .wi-sub{ font-size:12.5px; color:var(--text-muted); }
+  .wi-grid{ display:flex; flex-wrap:wrap; align-items:flex-end; gap:12px 14px; margin-top:12px; }
+  .wi-group{ border:1px solid var(--border); border-radius:10px; padding:8px 12px 10px; margin:0; display:flex; gap:10px; align-items:flex-end; background:var(--panel); }
+  .wi-group legend{ font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--navy-800); padding:0 4px; }
+  .wi-group label{ display:flex; flex-direction:column; gap:4px; font-size:11.5px; color:#475467; font-weight:600; }
+  .wi-in{ display:flex; align-items:center; border:1px solid #C9D1DD; border-radius:8px; background:#fff; overflow:hidden; }
+  .wi-in:focus-within{ border-color:var(--blue-600); box-shadow:0 0 0 3px rgba(47,111,237,.15); }
+  .wi-in input{ border:0; outline:0; font:600 13.5px 'Inter',sans-serif; color:var(--text); padding:7px 4px 7px 10px; width:82px; background:transparent; }
+  .wi-in input[type=time]{ width:128px; padding-right:8px; }
+  .wi-in i{ font-style:normal; font-size:12px; color:var(--text-muted); padding:0 9px 0 2px; }
+  .wi-in input::placeholder{ color:#98A2B3; font-weight:500; }
+  .wi-quick{ display:flex; gap:4px; padding-bottom:2px; }
+  .wi-quick button{ border:1px solid var(--border); background:#fff; border-radius:6px; font:600 11.5px 'Inter',sans-serif; color:var(--navy-800); padding:5px 7px; cursor:pointer; }
+  .wi-quick button:hover{ border-color:var(--blue-600); color:var(--blue-600); }
+  .wi-actions{ display:flex; gap:8px; align-items:center; margin-left:auto; padding-bottom:2px; }
+  .btn.run{ background:var(--blue-600); border-color:var(--blue-600); color:#fff; padding:9px 18px; }
+  .btn.run:hover{ background:#2459C9; } .btn.run[disabled]{ opacity:.7; cursor:progress; }
+  .wi-err{ margin-top:10px; font-size:12.5px; color:var(--red-dark); background:var(--red-bg); border-radius:8px; padding:7px 11px; }
+  .wi-result{ margin-top:14px; }
+  .wi-chips{ display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  .wchip{ font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--blue-50); color:var(--navy-800); border:1px solid #CFDCFB; }
+  .wi-result .table-wrap{ margin:0; }
+  .wi-result td:first-child{ font-weight:700; white-space:nowrap; }
+  .wi-result tr.chg td{ background:#F7F9FC; font-weight:700; }
+
+  /* ---- analytics */
+  .an-grid{ display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:14px 18px; padding:0 22px 20px; }
+  .an-box .table-wrap{ margin:0; }
+  .an-title{ font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.07em; color:var(--navy-800); margin:0 0 7px; }
+  td.rate{ min-width:118px; }
+  .wbar{ display:inline-block; width:54px; height:6px; border-radius:3px; background:#E6EAF0; margin-right:8px; vertical-align:middle; overflow:hidden; }
+  .wbar i{ display:block; height:100%; background:var(--navy-800); border-radius:3px; }
+  details.lists-all{ margin:4px 0 6px; }
+  details.lists-all > summary{ cursor:pointer; list-style:none; }
+  details.lists-all > summary::-webkit-details-marker{ display:none; }
+  details.lists-all > summary .sub-title span:first-child::before{ content:'▸ '; } details.lists-all[open] > summary .sub-title span:first-child::before{ content:'▾ '; }
+
+  @media (max-width: 1100px){ .an-grid{ grid-template-columns:1fr; } }
   @media (max-width: 980px){
     .tiles{ grid-template-columns:1fr 1fr; }
     .tile:nth-child(3){ border-left:0; }
@@ -182,14 +280,17 @@
   <div class="card head">
     <div class="head-top">
       <div>
-        <h1>Profit and Loss Details</h1>
-        <div class="sub">Claude Orders history · every stock recommendation replayed as {{ capital|inr:0 }} of stock, every option order as one lot, out at its stop loss, target or 15:20</div>
+        <h1>Profit and Loss Details<span class="badge v-pct">% VIEW</span></h1>
+        <div class="sub v-amt" title="Every stock recommendation replayed as {{ capital|inr:0 }} of stock, every option order as one lot, out at its stop loss, target or 15:20">Claude Orders history · each stock order as {{ capital|inr:0 }} of stock, each option order as one lot</div>
+        <div class="sub v-pct">Claude Orders history · the daily P&amp;L as a % of the money put in, stocks and options apart</div>
       </div>
       <div class="actions">
         <a class="btn" href="{% url 'paper_trading:claude_orders' %}">← Claude Orders</a>
-        <a class="btn primary" href="{{ csv_url }}" title="Every counted order in this range, as a CSV file">
+        <button type="button" class="vtoggle" id="viewBtn" aria-pressed="false" title="Switch between the ₹ amounts and the % ratio">
+          <span class="t-amt">₹ Amount</span><span class="t-pct">% Ratio</span></button>
+        <a class="btn primary v-amt" href="{{ xlsx_url }}" title="Every counted order in this range{% if scenario.active %}, with the what-if{% endif %}, as an Excel file: an Orders sheet and a Summary sheet">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"/></svg>
-          DOWNLOAD P/L STATEMENT</a>
+          DOWNLOAD EXCEL</a>
       </div>
     </div>
     <div class="controls">
@@ -200,6 +301,7 @@
         <form class="custom {% if range == 'custom' %}show{% endif %}" id="customForm" method="get">
           <input type="hidden" name="range" value="custom"><input type="hidden" name="source" value="{{ source }}">
           {% if category %}<input type="hidden" name="category" value="{{ category }}">{% endif %}
+          {% for k, v in what_if.items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
           <input type="date" name="from" value="{{ start|date:'Y-m-d' }}" max="{{ today|date:'Y-m-d' }}" aria-label="From">
           <span class="muted">to</span>
           <input type="date" name="to" value="{{ end|date:'Y-m-d' }}" max="{{ today|date:'Y-m-d' }}" aria-label="To">
@@ -222,9 +324,84 @@
     </div>
   </div>
 
+  <!-- ============ what-if: other stops, a late entry, a time window - worked out on the fly, never saved ============ -->
+  <div class="card whatif {% if scenario.active %}on{% endif %}" id="whatif">
+    <form method="get" action="#whatif" id="wiForm">
+      {% for k, v in keep_plain.items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+      <div class="wi-top">
+        <div class="wi-title">What-if replay <span class="wi-tag">{% if scenario.active %}SHOWING · NOT SAVED{% else %}TEMPORARY{% endif %}</span></div>
+        <div class="wi-sub">The same orders on the same candles, with your stop loss and target, a late entry, or only the lists made between two times. Empty = as recommended. The saved results never change.</div>
+      </div>
+      <div class="wi-grid">
+        <fieldset class="wi-group"><legend>Stocks</legend>
+          <label>Stop loss<span class="wi-in"><input type="number" name="sl" step="0.05" min="0.05" max="20" inputmode="decimal" value="{{ scenario.sl|default_if_none:'' }}" placeholder="as rec."><i>%</i></span></label>
+          <label>Target<span class="wi-in"><input type="number" name="tp" step="0.05" min="0.05" max="50" inputmode="decimal" value="{{ scenario.tp|default_if_none:'' }}" placeholder="as rec."><i>%</i></span></label>
+        </fieldset>
+        <fieldset class="wi-group"><legend>Options · % of premium</legend>
+          <label>Stop loss<span class="wi-in"><input type="number" name="osl" step="1" min="1" max="100" inputmode="decimal" value="{{ scenario.osl|default_if_none:'' }}" placeholder="as rec."><i>%</i></span></label>
+          <label>Target<span class="wi-in"><input type="number" name="otp" step="1" min="1" max="1000" inputmode="decimal" value="{{ scenario.otp|default_if_none:'' }}" placeholder="as rec."><i>%</i></span></label>
+        </fieldset>
+        <fieldset class="wi-group"><legend>Entry</legend>
+          <label>Late by<span class="wi-in"><input type="number" name="delay" id="wiDelay" step="1" min="0" max="300" inputmode="numeric" value="{% if scenario.delay %}{{ scenario.delay }}{% endif %}" placeholder="0"><i>min</i></span></label>
+          <span class="wi-quick"><button type="button" data-delay="5">5</button><button type="button" data-delay="12">12</button><button type="button" data-delay="20">20</button><button type="button" data-delay="30">30</button></span>
+        </fieldset>
+        <fieldset class="wi-group"><legend>Lists made between</legend>
+          <label>From<span class="wi-in"><input type="time" name="tfrom" min="09:00" max="15:30" value="{{ scenario.tfrom|time:'H:i' }}"></span></label>
+          <label>To<span class="wi-in"><input type="time" name="tto" min="09:00" max="15:30" value="{{ scenario.tto|time:'H:i' }}"></span></label>
+        </fieldset>
+        <div class="wi-actions">
+          {% if scenario.active %}<a class="btn" href="{{ reset_url }}" title="Back to the results as recommended">Reset</a>{% endif %}
+          <button class="btn run" type="submit" id="wiRun">▶&nbsp; Run</button>
+        </div>
+      </div>
+    </form>
+    {% if scenario_errors %}<div class="wi-err">Left out: {{ scenario_errors|join:" · " }}</div>{% endif %}
+    {% if compare %}
+    <div class="wi-result">
+      <div class="wi-chips">{% for c in scenario.chips %}<span class="wchip">{{ c }}</span>{% endfor %}</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>{{ start|date:"d M" }} - {{ end|date:"d M Y" }}</th>{% for c in compare %}<th {% if c.kind == 'inr' %}class="v-amt"{% endif %}>{{ c.label }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          <tr><td>As recommended</td>{% for c in compare %}<td class="num {% if c.kind == 'inr' %}v-amt {% endif %}{% if c.kind == 'inr' or c.kind == 'pct' %}{{ c.a|tone }}{% endif %}">{% if c.kind == 'inr' %}{{ c.a|inr }}{% elif c.kind == 'pct' %}{{ c.a|pct }}{% elif c.kind == 'rate' %}{% if c.a is not None %}{{ c.a }}%{% else %}—{% endif %}{% else %}{{ c.a }}{% endif %}</td>{% endfor %}</tr>
+          <tr><td>What-if</td>{% for c in compare %}<td class="num {% if c.kind == 'inr' %}v-amt {% endif %}{% if c.kind == 'inr' or c.kind == 'pct' %}{{ c.b|tone }}{% endif %}"><b>{% if c.kind == 'inr' %}{{ c.b|inr }}{% elif c.kind == 'pct' %}{{ c.b|pct }}{% elif c.kind == 'rate' %}{% if c.b is not None %}{{ c.b }}%{% else %}—{% endif %}{% else %}{{ c.b }}{% endif %}</b></td>{% endfor %}</tr>
+          <tr class="chg"><td>Change</td>{% for c in compare %}<td class="num {% if c.kind == 'inr' %}v-amt{% endif %}"><span class="{% if c.kind == 'inr' or c.kind == 'pct' or c.kind == 'rate' %}{{ c.d|tone }}{% endif %}">{% if c.d is None %}—{% elif c.kind == 'inr' %}{% if c.d > 0 %}+{% endif %}{{ c.d|inr }}{% elif c.kind == 'pct' %}{{ c.d|pct }}{% elif c.kind == 'rate' %}{{ c.d|signed }} pts{% else %}{{ c.d|signed }}{% endif %}</span></td>{% endfor %}</tr>
+        </tbody>
+      </table></div>
+    </div>
+    {% endif %}
+  </div>
+
   <!-- ============ totals and the calendar ============ -->
   <div class="card">
-    <div class="tiles {% if total.net >= 0 %}pos{% endif %}">
+    {% with st=total.by_kind.stock op=total.by_kind.option %}
+    <div class="tiles v-pct {% if total.net >= 0 %}pos{% endif %}">
+      <div class="tile">
+        <div class="ico {% if total.net >= 0 %}g{% else %}r{% endif %}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5L5 19"/><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="17" r="2.5"/></svg></div>
+        <div><div class="lbl">P&amp;L % <span class="i" title="All the orders together: the P&L after charges as a % of the money put in">i</span></div>
+          <div class="big xl {{ total.net_pct|tone }}">{{ total.net_pct|pct }}</div>
+          <div class="small">{% if total.trades %}{{ total.trades }} order{{ total.trades|pluralize }} · {{ total.won }} won · {{ total.lost }} lost{% else %}no orders scored in this range{% endif %}</div></div>
+      </div>
+      <div class="tile">
+        <div class="ico {% if st.net_pct|tone == 'down' %}r{% elif st.trades %}g{% else %}b{% endif %}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-5 4 4 8-8"/><path d="M15 8h5v5"/></svg></div>
+        <div><div class="lbl">Stocks <span class="i" title="The stock orders alone, after charges">i</span></div>
+          <div class="big xl {{ st.net_pct|tone }}">{{ st.net_pct|pct }}</div>
+          <div class="small">{% if st.trades %}{{ st.trades }} order{{ st.trades|pluralize }} · {{ st.won }} won · {{ st.lost }} lost{% else %}no stock orders{% endif %}</div></div>
+      </div>
+      <div class="tile">
+        <div class="ico {% if op.net_pct|tone == 'down' %}r{% elif op.trades %}g{% else %}b{% endif %}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v9M8.5 12h7"/></svg></div>
+        <div><div class="lbl">Options <span class="i" title="The option orders alone: each as one lot, the % of the premium paid">i</span></div>
+          <div class="big xl {{ op.net_pct|tone }}">{{ op.net_pct|pct }}</div>
+          <div class="small">{% if op.trades %}{{ op.trades }} order{{ op.trades|pluralize }} · {{ op.won }} won · {{ op.lost }} lost{% else %}no option orders{% endif %}</div></div>
+      </div>
+      <div class="tile">
+        <div class="ico b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/><path d="M8 14l2.5 2.5L16 12"/></svg></div>
+        <div><div class="lbl">Win rate <span class="i" title="Orders that made money, and days that ended in profit">i</span></div>
+          <div class="big xl">{% if total.win_rate is not None %}{{ total.win_rate }}%{% else %}—{% endif %}</div>
+          <div class="small">{{ total.green_days }} of {{ total.days }} day{{ total.days|pluralize }} in profit{% if pv.best %} · best <span class="{{ pv.best.1|tone }}">{{ pv.best.1|pct }}</span>{% endif %}</div></div>
+      </div>
+    </div>
+    {% endwith %}
+    <div class="tiles v-amt {% if total.net >= 0 %}pos{% endif %}">
       <div class="tile">
         <div class="ico {% if total.gross >= 0 %}g{% else %}r{% endif %}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="15" height="13" rx="2"/><path d="M7.5 9h6M7.5 11.5h6M10 9c2 0 2 2.5 0 2.5H7.5l4 3.5"/><circle cx="18" cy="17" r="4" fill="#fff"/><path d="{% if total.gross >= 0 %}M18 19v-4m0 0l-1.6 1.6M18 15l1.6 1.6{% else %}M18 15v4m0 0l-1.6-1.6M18 19l1.6-1.6{% endif %}"/></svg></div>
         <div><div class="lbl">Realized P/L <span class="i" title="Before charges: each order's exit minus its entry, times the quantity">i</span></div>
@@ -261,13 +438,15 @@
         <div class="cal">
           {% for m in calendar %}
           <div class="mon {% if m.net > 0 %}pos{% elif m.net < 0 %}neg{% endif %}">
-            <a class="mon-h" href="?range=custom&from={{ m.first|date:'Y-m-d' }}&to={{ m.last|date:'Y-m-d' }}&source={{ source }}{% if category %}&category={{ category }}{% endif %}" title="Show only {{ m.first|date:'F Y' }}">{{ m.first|date:"M y" }}</a>
+            <a class="mon-h" href="?range=custom&from={{ m.first|date:'Y-m-d' }}&to={{ m.last|date:'Y-m-d' }}&source={{ source }}{% if category %}&category={{ category }}{% endif %}{{ wq }}" title="Show only {{ m.first|date:'F Y' }}">{{ m.first|date:"M y" }}</a>
             <div class="grid">
               {% for w in m.weeks %}{% for c in w %}{% if c %}{% if c.in_range and c.data %}<a class="dot t-{{ c.tone }} l{{ c.level }}{% if c.selected %} sel{% endif %}{% if c.today %} today{% endif %}"
                  href="{{ day_link }}{{ c.date|date:'Y-m-d' }}#day" data-day="{{ c.date|date:'D, d M Y' }}" data-net="{{ c.data.net|inr }}" data-gross="{{ c.data.gross|inr }}" data-charges="{{ c.data.charges|inr }}" data-pct="{{ c.data.net_pct|pct }}" data-gpct="{{ c.data.gross_pct|pct }}"
-                 data-trades="{{ c.data.trades }}" data-options="{{ c.data.options }}" data-won="{{ c.data.won }}" data-lost="{{ c.data.lost }}" data-pending="{{ c.data.pending }}" data-tone="{{ c.tone }}" aria-label="{{ c.date|date:'d M Y' }}: {{ c.data.net|inr }}"></a>{% else %}<span class="dot{% if not c.in_range %} out{% elif c.future %} fut{% endif %}{% if c.today %} today{% endif %}" data-day="{{ c.date|date:'D, d M Y' }}" data-empty="{% if not c.in_range %}out of range{% elif c.future %}still to come{% else %}no orders{% endif %}"></span>{% endif %}{% else %}<span class="dot blank"></span>{% endif %}{% endfor %}{% endfor %}
+                 data-trades="{{ c.data.trades }}" data-options="{{ c.data.options }}" data-won="{{ c.data.won }}" data-lost="{{ c.data.lost }}" data-pending="{{ c.data.pending }}" data-tone="{{ c.tone }}"
+                 data-spct="{{ c.data.by_kind.stock.net_pct|pct }}" data-stn="{{ c.data.by_kind.stock.trades|default:0 }}" data-stone="{{ c.data.by_kind.stock.net_pct|tone }}"
+                 data-opct="{{ c.data.by_kind.option.net_pct|pct }}" data-otn="{{ c.data.by_kind.option.trades|default:0 }}" data-otone="{{ c.data.by_kind.option.net_pct|tone }}" aria-label="{{ c.date|date:'d M Y' }}: {{ c.data.net|inr }}"></a>{% else %}<span class="dot{% if not c.in_range %} out{% elif c.future %} fut{% endif %}{% if c.today %} today{% endif %}" data-day="{{ c.date|date:'D, d M Y' }}" data-empty="{% if not c.in_range %}out of range{% elif c.future %}still to come{% else %}no orders{% endif %}"></span>{% endif %}{% else %}<span class="dot blank"></span>{% endif %}{% endfor %}{% endfor %}
             </div>
-            <div class="mon-f {{ m.net|tone }}">{% if m.net is not None %}{{ m.net|inr }}<span class="pcs">{{ m.net_pct|pct }}</span>{% else %}<span class="muted">—</span>{% endif %}</div>
+            <div class="mon-f {{ m.net|tone }}">{% if m.net is not None %}<div class="v-amt">{{ m.net|inr }}<span class="pcs">{{ m.net_pct|pct }}</span></div><div class="v-pct mpct">{{ m.net_pct|pct }}</div>{% else %}<span class="muted">—</span>{% endif %}</div>
           </div>
           {% endfor %}
         </div>
@@ -288,6 +467,20 @@
     </div>
   </div>
 
+  <!-- ============ analytics: how the orders ended, by side, by the time of the list, by conviction ============ -->
+  <div class="card">
+    <div class="sec-head">
+      <div class="sec-title">Analytics for <b>{{ start|date:"d M Y" }} - {{ end|date:"d M Y" }}</b>{% if source != 'all' %} · {{ sources|get:source }}{% endif %}{% if category %} · {{ category_label }}{% endif %}{% if scenario.active %} · <span class="wchip">What-if</span>{% endif %}</div>
+      <div class="source-hint">Net of charges · won = made money after charges</div>
+    </div>
+    <div class="an-grid">
+      {% include 'paper_trading/_pnl_group.html' with title="How they ended" first="Exit by" items=groups.exit %}
+      {% include 'paper_trading/_pnl_group.html' with title="By side" first="Side" items=groups.side %}
+      {% include 'paper_trading/_pnl_group.html' with title="By the time of the list" first="List made" items=groups.time %}
+      {% include 'paper_trading/_pnl_group.html' with title="By conviction" first="Conviction" items=groups.conviction %}
+    </div>
+  </div>
+
   <!-- ============ month / day / stock / source tables ============ -->
   <div class="card">
     <div class="sec-head">
@@ -302,11 +495,29 @@
 
     <div class="panel on" data-panel="months">
       {% if summary.months %}
-      <div class="table-wrap"><table>
+      <div class="table-wrap v-pct"><table>
+        <thead><tr><th>Month</th><th class="num">Orders</th><th class="num">Won · Lost</th><th class="num">Win rate</th><th class="num">Stocks %</th><th class="num">Options %</th><th class="num">Month P&amp;L %</th></tr></thead>
+        <tbody>
+        {% for m in summary.months %}<tr>
+          <td><a class="lnk" href="?range=custom&from={{ m.first|date:'Y-m-d' }}&to={{ m.last|date:'Y-m-d' }}&source={{ source }}{% if category %}&category={{ category }}{% endif %}{{ wq }}">{{ m.first|date:"F Y" }}</a></td>
+          <td class="num">{{ m.trades }}{% if m.pending %} <span class="muted">+{{ m.pending }} pending</span>{% endif %}</td>
+          <td class="num">{{ m.won }} · {{ m.lost }}</td>
+          <td class="num">{% if m.win_rate is not None %}{{ m.win_rate }}%{% else %}—{% endif %}</td>
+          {% with k=m.by_kind.stock %}<td class="num {% if k.trades %}{{ k.net_pct|tone }}{% endif %}">{% if k.trades %}<span class="pct-cell">{{ k.net_pct|pct }}</span><span class="cnt">{{ k.trades }} order{{ k.trades|pluralize }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>{% endwith %}
+          {% with k=m.by_kind.option %}<td class="num {% if k.trades %}{{ k.net_pct|tone }}{% endif %}">{% if k.trades %}<span class="pct-cell">{{ k.net_pct|pct }}</span><span class="cnt">{{ k.trades }} order{{ k.trades|pluralize }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>{% endwith %}
+          <td class="num {{ m.net_pct|tone }}"><span class="pct-cell">{{ m.net_pct|pct }}</span></td>
+        </tr>{% endfor %}
+        </tbody>
+        {% if summary.months|length > 1 %}<tfoot><tr><td>Total</td><td class="num">{{ total.trades }}</td><td class="num">{{ total.won }} · {{ total.lost }}</td>
+          <td class="num">{% if total.win_rate is not None %}{{ total.win_rate }}%{% else %}—{% endif %}</td>
+          <td class="num {{ total.by_kind.stock.net_pct|tone }}">{{ total.by_kind.stock.net_pct|pct }}</td><td class="num {{ total.by_kind.option.net_pct|tone }}">{{ total.by_kind.option.net_pct|pct }}</td>
+          <td class="num {{ total.net_pct|tone }}">{{ total.net_pct|pct }}</td></tr></tfoot>{% endif %}
+      </table></div>
+      <div class="table-wrap v-amt"><table>
         <thead><tr><th>Month</th><th class="num">No Of Trades</th><th class="num">Won · Lost</th><th class="num">Realized P/L</th><th class="num">Realized %</th><th class="num">Charges</th><th class="num">Net Realised P&amp;L</th><th class="num">Net %</th></tr></thead>
         <tbody>
         {% for m in summary.months %}<tr>
-          <td><a class="lnk" href="?range=custom&from={{ m.first|date:'Y-m-d' }}&to={{ m.last|date:'Y-m-d' }}&source={{ source }}{% if category %}&category={{ category }}{% endif %}">{{ m.first|date:"F-Y" }}</a></td>
+          <td><a class="lnk" href="?range=custom&from={{ m.first|date:'Y-m-d' }}&to={{ m.last|date:'Y-m-d' }}&source={{ source }}{% if category %}&category={{ category }}{% endif %}{{ wq }}">{{ m.first|date:"F-Y" }}</a></td>
           <td class="num">{{ m.trades }}{% if m.pending %} <span class="muted">+{{ m.pending }} pending</span>{% endif %}</td>
           <td class="num">{{ m.won }} · {{ m.lost }}{% if m.win_rate is not None %} <span class="muted">({{ m.win_rate }}%)</span>{% endif %}</td>
           <td class="num {{ m.gross|tone }}">{{ m.gross|inr }}</td>
@@ -325,7 +536,21 @@
 
     <div class="panel" data-panel="days">
       {% if summary.days %}
-      <div class="table-wrap"><table>
+      <div class="table-wrap v-pct"><table>
+        <thead><tr><th>Day</th><th class="num">Orders</th><th class="num">Won · Lost</th><th class="num">Stocks %</th><th class="num">Options %</th><th class="num">Day P&amp;L %</th><th></th></tr></thead>
+        <tbody>
+        {% for d, v in summary.days.items %}<tr {% if d == day %}class="sel"{% endif %}>
+          <td><a class="lnk" href="{{ day_link }}{{ d|date:'Y-m-d' }}#day">{{ d|date:"D, d M Y" }}</a></td>
+          <td class="num">{{ v.trades }}{% if v.pending %} <span class="muted">+{{ v.pending }} pending</span>{% endif %}</td>
+          <td class="num">{{ v.won }} · {{ v.lost }}</td>
+          {% with k=v.by_kind.stock %}<td class="num {% if k.trades %}{{ k.net_pct|tone }}{% endif %}">{% if k.trades %}<span class="pct-cell">{{ k.net_pct|pct }}</span><span class="cnt">{{ k.trades }} order{{ k.trades|pluralize }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>{% endwith %}
+          {% with k=v.by_kind.option %}<td class="num {% if k.trades %}{{ k.net_pct|tone }}{% endif %}">{% if k.trades %}<span class="pct-cell">{{ k.net_pct|pct }}</span><span class="cnt">{{ k.trades }} order{{ k.trades|pluralize }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>{% endwith %}
+          <td class="num {{ v.net_pct|tone }}"><span class="pct-cell">{{ v.net_pct|pct }}</span></td>
+          <td class="barcell"><span class="dbar"><i class="{{ v.net_pct|tone }}" style="--w:{{ v.bar|default:0 }}"></i></span></td>
+        </tr>{% endfor %}
+        </tbody>
+      </table></div>
+      <div class="table-wrap v-amt"><table>
         <thead><tr><th>Day</th><th class="num">No Of Trades</th><th class="num">Won · Lost</th><th class="num">Realized P/L</th><th class="num">Realized %</th><th class="num">Charges</th><th class="num">Net Realised P&amp;L</th><th class="num">Net %</th></tr></thead>
         <tbody>
         {% for d, v in summary.days.items %}<tr>
@@ -345,7 +570,20 @@
 
     <div class="panel" data-panel="stocks">
       {% if summary.stocks %}
-      <div class="table-wrap"><table>
+      <div class="table-wrap v-pct"><table>
+        <thead><tr><th>Scrip</th><th class="num">Orders</th><th class="num">Buy · Sell</th><th class="num">Won · Lost</th><th class="num">P&amp;L %</th><th></th></tr></thead>
+        <tbody>
+        {% for s in pv.stocks %}<tr>
+          <td><b class="nw">{{ s.symbol }}</b><div class="sub nw">{% if s.kind == 'option' %}<span class="pill opt">OPTION</span> {% endif %}{{ s.name }}</div></td>
+          <td class="num">{{ s.trades }}</td>
+          <td class="num">{{ s.buys }} · {{ s.sells }}</td>
+          <td class="num">{{ s.won }} · {{ s.lost }}</td>
+          <td class="num {{ s.net_pct|tone }}"><span class="pct-cell">{{ s.net_pct|pct }}</span></td>
+          <td class="barcell"><span class="dbar"><i class="{{ s.net_pct|tone }}" style="--w:{{ s.bar|default:0 }}"></i></span></td>
+        </tr>{% endfor %}
+        </tbody>
+      </table></div>
+      <div class="table-wrap v-amt"><table>
         <thead><tr><th>Scrip</th><th class="num">No Of Trades</th><th class="num">Buy · Sell</th><th class="num" title="After charges">Won · Lost</th><th class="num">Realized P/L</th><th class="num">Realized %</th><th class="num">Charges</th><th class="num">Net Realised P&amp;L</th><th class="num">Net %</th></tr></thead>
         <tbody>
         {% for s in summary.stocks %}<tr>
@@ -366,11 +604,29 @@
 
     <div class="panel" data-panel="sources">
       {% if summary.sources %}
-      <div class="table-wrap"><table>
+      <div class="table-wrap v-pct"><table>
+        <thead><tr><th>Source</th><th class="num">Orders</th><th class="num">Won · Lost</th><th class="num">Win rate</th><th class="num">P&amp;L %</th></tr></thead>
+        <tbody>
+        {% for s in summary.sources %}<tr>
+          <td>{% if s.key != 'other' %}<a class="lnk" href="?range={{ range }}{% if range == 'custom' %}&from={{ start|date:'Y-m-d' }}{% endif %}&to={{ end|date:'Y-m-d' }}&source={{ s.key }}{% if category %}&category={{ category }}{% endif %}{{ wq }}">{{ s.label }}</a>{% else %}<b>{{ s.label }}</b>{% endif %}<div class="sub">{{ s.page }}</div></td>
+          <td class="num">{{ s.trades }}{% if s.pending %} <span class="muted">+{{ s.pending }} pending</span>{% endif %}</td>
+          <td class="num">{{ s.won }} · {{ s.lost }}</td>
+          <td class="num">{% if s.win_rate is not None %}{{ s.win_rate }}%{% else %}—{% endif %}</td>
+          <td class="num {{ s.net_pct|tone }}"><span class="pct-cell">{{ s.net_pct|pct }}</span></td>
+        </tr>{% for k in s.parts %}<tr class="part">
+          <td>· {{ k.label }}</td>
+          <td class="num">{{ k.trades }}{% if k.pending %} <span class="muted">+{{ k.pending }} pending</span>{% endif %}</td>
+          <td class="num">{{ k.won }} · {{ k.lost }}</td>
+          <td class="num">{% if k.win_rate is not None %}{{ k.win_rate }}%{% else %}—{% endif %}</td>
+          <td class="num {{ k.net_pct|tone }}">{{ k.net_pct|pct }}</td>
+        </tr>{% endfor %}{% endfor %}
+        </tbody>
+      </table></div>
+      <div class="table-wrap v-amt"><table>
         <thead><tr><th>Source</th><th class="num">No Of Trades</th><th class="num">Won · Lost</th><th class="num">Win rate</th><th class="num">Realized P/L</th><th class="num">Realized %</th><th class="num">Charges</th><th class="num">Net Realised P&amp;L</th><th class="num">Net %</th></tr></thead>
         <tbody>
         {% for s in summary.sources %}<tr>
-          <td>{% if s.key != 'other' %}<a class="lnk" href="?range={{ range }}{% if range == 'custom' %}&from={{ start|date:'Y-m-d' }}{% endif %}&to={{ end|date:'Y-m-d' }}&source={{ s.key }}{% if category %}&category={{ category }}{% endif %}">{{ s.label }}</a>{% else %}<b>{{ s.label }}</b>{% endif %}<div class="sub">{{ s.page }}</div></td>
+          <td>{% if s.key != 'other' %}<a class="lnk" href="?range={{ range }}{% if range == 'custom' %}&from={{ start|date:'Y-m-d' }}{% endif %}&to={{ end|date:'Y-m-d' }}&source={{ s.key }}{% if category %}&category={{ category }}{% endif %}{{ wq }}">{{ s.label }}</a>{% else %}<b>{{ s.label }}</b>{% endif %}<div class="sub">{{ s.page }}</div></td>
           <td class="num">{{ s.trades }}{% if s.pending %} <span class="muted">+{{ s.pending }} pending</span>{% endif %}</td>
           <td class="num">{{ s.won }} · {{ s.lost }}</td>
           <td class="num">{% if s.win_rate is not None %}{{ s.win_rate }}%{% else %}—{% endif %}</td>
@@ -394,11 +650,54 @@
       </table></div>
       {% else %}<div class="empty">No orders in this range.</div>{% endif %}
     </div>
+    <div class="foot v-pct">Every % is the P&amp;L after charges, as a % of the money put in (one lot's premium for an option). A day's % is all its orders together.</div>
   </div>
 
   <!-- ============ one day ============ -->
   <div class="card" id="day">
     {% if day %}
+    <div class="v-pct">
+      <div class="day-head">
+        <h2>{{ day|date:"l, d F Y" }}</h2>
+        {% with v=day_summary %}{% if v %}
+        <div class="day-stats">
+          <span class="stat">Day P&amp;L <b class="{{ v.net_pct|tone }}">{{ v.net_pct|pct }}</b></span>
+          {% if v.by_kind.stock.trades %}<span class="stat">Stocks <b class="{{ v.by_kind.stock.net_pct|tone }}">{{ v.by_kind.stock.net_pct|pct }}</b></span>{% endif %}
+          {% if v.by_kind.option.trades %}<span class="stat">Options <b class="{{ v.by_kind.option.net_pct|tone }}">{{ v.by_kind.option.net_pct|pct }}</b></span>{% endif %}
+          <span class="stat"><b>{{ v.trades }}</b> order{{ v.trades|pluralize }} · {{ v.won }} won · {{ v.lost }} lost{% if v.pending %} · <b>{{ v.pending }}</b> pending{% endif %}</span>
+        </div>{% endif %}{% endwith %}
+      </div>
+      <div class="sub-title"><span>Orders counted on this day{% if source != 'all' %} · {{ sources|get:source }}{% endif %}{% if category %} · {{ category_label }}{% endif %}</span></div>
+      {% if day_trades %}
+      <div class="table-wrap dense"><table>
+        <thead><tr><th>List</th><th>Via</th><th>Symbol</th><th>Side</th><th>SL · TP %</th><th>Entry</th><th>Exit</th><th>Held</th><th>Exit by</th><th>P&amp;L %</th><th title="The most it was up before its exit">High Profit %</th><th title="The most it was down before its exit">High Loss %</th></tr></thead>
+        <tbody>
+        {% for t in day_trades %}<tr>
+          <td class="c mono">{{ t.made|timezone:"Asia/Kolkata"|date:"H:i" }}</td>
+          <td class="nw">{{ sources|get:t.source }}</td>
+          <td><b class="nw">{{ t.symbol }}</b><div class="sub nw" title="{{ t.name }}">{% if t.kind == 'option' %}<span class="pill opt">OPTION</span> {% endif %}{{ t.name }}</div></td>
+          <td class="c"><span class="sd {{ t.side }}">{{ t.side }}</span></td>
+          <td class="c nw" title="Stop loss · target, %{% if t.kind == 'option' %} of the premium{% endif %}{% if t.whatif %} (what-if){% endif %}">{{ t.stop_pct|default:t.rp_stop|num2 }} · {{ t.target_pct|default:t.rp_target|num2 }}</td>
+          {% if t.status == 'done' %}
+          <td class="c mono">{{ t.in_at|default:"—" }}</td>
+          <td class="c mono">{{ t.out_at|default:"—" }}</td>
+          <td class="c">{{ t.held|held }}</td>
+          <td class="c"><span class="exit {% if t.how == 'target' %}target{% elif t.how == 'stop loss' %}stop{% else %}sq{% endif %}"><i></i>{% if t.how == 'square-off' %}15:20{% elif t.how == 'target' %}Target{% elif t.how == 'stop loss' %}Stop loss{% else %}{{ t.how }}{% endif %}</span></td>
+          <td class="num {{ t.net_pct|tone }}"><b>{{ t.net_pct|pct }}</b></td>
+          <td class="num {{ t.best|tone }}" title="{% if t.best_at %}first at {{ t.best_at }}{% endif %}">{{ t.best|pct }}</td>
+          <td class="num {{ t.worst|tone }}" title="{% if t.worst_at %}first at {{ t.worst_at }}{% endif %}">{{ t.worst|pct }}</td>
+          {% elif t.status == 'pending' %}
+          <td colspan="7"><span class="pill pending">{% if t.finished %}Not scored yet{% else %}Scored after 15:30{% endif %}</span></td>
+          {% else %}
+          <td colspan="7"><span class="pill nodata">{% if t.note %}{{ t.note }}{% elif t.result %}Not in the P&amp;L{% else %}No candles to replay{% endif %}</span></td>
+          {% endif %}
+        </tr>{% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}<div class="empty">No {% if category == 'options' %}option {% elif category == 'stocks' %}stock {% endif %}orders counted on this day{% if source != 'all' %} from {{ sources|get:source }}{% endif %}.</div>{% endif %}
+    </div>
+
+    <div class="v-amt">
     <div class="day-head">
       <h2>{{ day|date:"l, d F Y" }}</h2>
       {% with v=day_summary %}{% if v %}
@@ -410,38 +709,42 @@
       </div>{% endif %}{% endwith %}
     </div>
 
-    <div class="sub-title"><span>Orders counted on this day{% if source != 'all' %} · {{ sources|get:source }}{% endif %}{% if category %} · {{ category_label }}{% endif %}</span><span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">A stock and side repeated in later lists of the same source counts once - its option trade too</span></div>
+    <div class="sub-title"><span>Orders counted on this day{% if source != 'all' %} · {{ sources|get:source }}{% endif %}{% if category %} · {{ category_label }}{% endif %}</span><span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500;cursor:help" title="A stock and side repeated in later lists of the same source counts once - its option trade too">Repeats count once ⓘ</span></div>
     {% if day_trades %}
-    <div class="table-wrap"><table>
-      <thead><tr><th>List</th><th>Source</th><th>Stock / option</th><th>Side</th><th>Conviction</th><th class="num">Qty</th><th class="num">Entry</th><th class="num">Exit</th><th>Exit by</th><th class="num">Realized P/L</th><th class="num">Charges</th><th class="num">Net P&amp;L</th><th class="num">Net %</th></tr></thead>
+    <div class="table-wrap dense"><table>
+      <thead><tr><th>List</th><th>Via</th><th>Symbol</th><th>Side</th><th>SL · TP %</th><th>Qty</th><th>Entry</th><th>Entry price</th><th>Exit</th><th>Exit price</th><th>Held</th><th>Exit by</th><th>P&amp;L</th><th>Charges</th><th>Net P&amp;L</th><th>Net %</th><th title="The most it was up before its exit">High Profit %</th><th title="The most it was down before its exit">High Loss %</th></tr></thead>
       <tbody>
       {% for t in day_trades %}<tr>
-        <td class="mono">{{ t.made|timezone:"Asia/Kolkata"|date:"H:i" }}</td>
-        <td><span class="pill src">{{ sources|get:t.source }}</span></td>
-        <td><b class="nw">{{ t.symbol }}</b><div class="sub nw">{% if t.kind == 'option' %}<span class="pill opt">OPTION</span> {% endif %}{{ t.name }}</div>{% include 'paper_trading/_past_picks.html' with p=t.past %}</td>
-        <td><span class="pill {{ t.side }}">{{ t.side }}</span></td>
-        <td>{{ t.conviction|default:"—" }}</td>
+          <td class="c mono">{{ t.made|timezone:"Asia/Kolkata"|date:"H:i" }}</td>
+          <td class="nw">{{ sources|get:t.source }}</td>
+        <td><b class="nw">{{ t.symbol }}</b><div class="sub nw" title="{{ t.name }}">{% if t.kind == 'option' %}<span class="pill opt">OPTION</span> {% endif %}{{ t.name }}</div>{% include 'paper_trading/_past_picks.html' with p=t.past %}</td>
+        <td class="c"><span class="sd {{ t.side }}">{{ t.side }}</span></td>
+          <td class="c nw" title="Stop loss · target, %{% if t.kind == 'option' %} of the premium{% endif %}{% if t.whatif %} (what-if){% endif %}">{{ t.stop_pct|default:t.rp_stop|num2 }} · {{ t.target_pct|default:t.rp_target|num2 }}</td>
         {% if t.status == 'done' %}
         <td class="num">{{ t.qty }}{% if t.kind == 'option' %}<div class="sub">1 lot</div>{% endif %}</td>
+        <td class="c mono">{{ t.in_at|default:"—" }}</td>
         <td class="num">{{ t.entry|inr }}</td>
+        <td class="c mono">{{ t.out_at|default:"—" }}</td>
         <td class="num">{{ t.exit|inr }}</td>
-        <td class="how">{% if t.how == 'square-off' %}15:20 square-off{% else %}{{ t.how }}{% endif %} <span class="{{ t.pct|tone }}">({% if t.pct > 0 %}+{% endif %}{{ t.pct|floatformat:2 }}%)</span></td>
+        <td class="c">{{ t.held|held }}</td>
+        <td class="c"><span class="exit {% if t.how == 'target' %}target{% elif t.how == 'stop loss' %}stop{% else %}sq{% endif %}"><i></i>{% if t.how == 'square-off' %}15:20{% elif t.how == 'target' %}Target{% elif t.how == 'stop loss' %}Stop loss{% else %}{{ t.how }}{% endif %}</span></td>
         <td class="num {{ t.gross|tone }}">{{ t.gross|inr }}</td>
         <td class="num">{{ t.charges|inr }}</td>
         <td class="num {{ t.net|tone }}"><b>{{ t.net|inr }}</b></td>
         <td class="num {{ t.net_pct|tone }}"><b>{{ t.net_pct|pct }}</b></td>
+          <td class="num {{ t.best|tone }}" title="{% if t.best_at %}first at {{ t.best_at }}{% endif %}">{{ t.best|pct }}</td>
+          <td class="num {{ t.worst|tone }}" title="{% if t.worst_at %}first at {{ t.worst_at }}{% endif %}">{{ t.worst|pct }}</td>
         {% elif t.status == 'pending' %}
-        <td colspan="8"><span class="pill pending">{% if t.finished %}Not scored yet{% else %}Scored after 15:30{% endif %}</span> <span class="muted" style="font-size:12px">stop {{ t.stop_pct }}% · target {{ t.target_pct }}%</span></td>
+        <td colspan="13"><span class="pill pending">{% if t.finished %}Not scored yet{% else %}Scored after 15:30{% endif %}</span></td>
         {% else %}
-        <td colspan="8"><span class="pill nodata">{% if t.result %}One share costs more than {{ capital|inr:0 }}{% else %}No candles to replay{% endif %}</span>{% if t.result %} <span class="muted" style="font-size:12px">replayed {{ t.pct|pct }}, not in the P&amp;L</span>{% endif %}</td>
+        <td colspan="13"><span class="pill nodata">{% if t.note %}{{ t.note }}{% elif t.result %}One share costs more than {{ capital|inr:0 }}{% else %}No candles to replay{% endif %}</span>{% if t.result %} <span class="muted" style="font-size:12px">replayed {{ t.pct|pct }}, not in the P&amp;L</span>{% endif %}</td>
         {% endif %}
       </tr>{% endfor %}
       </tbody>
     </table></div>
     {% else %}<div class="empty">No {% if category == 'options' %}option {% elif category == 'stocks' %}stock {% endif %}orders counted on this day{% if source != 'all' %} from {{ sources|get:source }}{% endif %}.</div>{% endif %}
 
-    <div class="sub-title"><span>Order lists made on this day · {{ lists|length }}</span>
-      <span class="ctl">{% for c, label, url in category_links %}<a class="chip {% if c == category %}on{% endif %}" href="{{ url }}#day">{{ label }}</a>{% endfor %}</span></div>
+    <details class="lists-all"><summary><div class="sub-title"><span>Order lists made on this day · {{ lists|length }}</span><span class="muted" style="text-transform:none;letter-spacing:0;font-weight:500">the lists as saved, with their prices - click to open</span></div></summary>
     {% for L in lists %}
     <details class="list" {% if forloop.first %}open{% endif %}>
       <summary><b class="mono">{{ L.row.generated|timezone:"Asia/Kolkata"|date:"H:i" }}</b>
@@ -497,11 +800,14 @@
       {% else %}<div class="empty">No BUY / SELL picks in this list.</div>{% endif %}
     </details>
     {% empty %}<div class="empty">{% if category == 'options' %}No option orders saved on this day. Each page's stock list as option trades (priced after each refresh, or when the Options tab is opened), and each decision of the option agents (/option-orders, or Run all agents on the Options tab), is saved here.{% else %}No order lists saved on this day{% if source != 'all' %} from {{ sources|get:source }}{% endif %}.{% endif %}</div>{% endfor %}
+    </details>
+    </div>
     {% else %}
     <div class="empty">No orders in this range{% if source != 'all' %} from {{ sources|get:source }}{% endif %}. Pick another range or source above.</div>
     {% endif %}
 
-    <div class="note"><b>How the P&amp;L is worked out.</b> Every stock recommendation on a Claude Orders page is replayed on that day's
+    <details class="howto v-amt"><summary>How the P&amp;L is worked out</summary>
+    <div class="note">Every stock recommendation on a Claude Orders page is replayed on that day's
       5-minute candles from Angel One, as the track record scores it: entry at the open of the first candle after its list was made,
       out at its stop loss, its target or 15:20 (when one candle reached both, the stop loss counts). Each order is {{ capital|inr:0 }} of stock,
       the quantity rounded down, with Angel One's intraday charges. Every % is of the money put in (quantity × entry price):
@@ -519,6 +825,7 @@
       The % is of the premium paid (the margin for a written option). A stock's option trade repeated in later lists of the same source on one day counts
       once, like the stock. NIFTY samples, shown when the agents recommend nothing, are replayed but not counted. They are in the calendar and the totals
       with the stocks; <b>Show</b> picks stocks or options alone.</div>
+    </details>
   </div>
 </div>
 
@@ -526,6 +833,29 @@
 
 <script>
 (function(){
+  const root = document.documentElement, pctView = () => root.classList.contains('pct');
+
+  // ₹ amount / % ratio
+  const vb = document.getElementById('viewBtn');
+  const mark = () => { vb.setAttribute('aria-pressed', pctView() ? 'true' : 'false'); vb.title = pctView() ? 'Back to the ₹ amounts' : 'Show the P&L as a % ratio only'; };
+  mark();
+  vb.addEventListener('click', () => {
+    root.classList.toggle('pct');
+    try { localStorage.setItem('pnlView', pctView() ? 'pct' : 'amount'); } catch (_) {}
+    mark(); showTab();
+    const u = new URL(location.href);
+    if (u.searchParams.has('view')) { u.searchParams.delete('view'); history.replaceState(null, '', u); }
+  });
+
+  // what-if: the delay shortcuts, and the Run button while the replay works (a year takes a few seconds)
+  const wf = document.getElementById('wiForm'), wd = document.getElementById('wiDelay'), wr = document.getElementById('wiRun');
+  document.querySelectorAll('[data-delay]').forEach(b => b.addEventListener('click', () => { wd.value = b.dataset.delay; wd.focus(); }));
+  wf.addEventListener('submit', () => {
+    wf.querySelectorAll('input').forEach(i => { if (!i.value) i.disabled = true; });      // no empty params in the link
+    wr.disabled = true; wr.textContent = 'Running…';
+  });
+  window.addEventListener('pageshow', () => { wr.disabled = false; wr.innerHTML = '▶&nbsp; Run'; wf.querySelectorAll('input').forEach(i => i.disabled = false); });
+
   // custom date range
   const cb = document.getElementById('customBtn'), cf = document.getElementById('customForm');
   cb.addEventListener('click', () => { cf.classList.toggle('show'); if (cf.classList.contains('show')) cf.querySelector('input[type=date]').focus(); });
@@ -553,6 +883,15 @@
         tip.innerHTML = `<b>${esc(s.day)}</b><div class="r"><span>${esc(s.empty)}</span></div>`;
       } else {
         const cls = s.tone === 'up' ? 'pos' : s.tone === 'down' ? 'neg' : '';
+        const tc = t => t === 'up' ? 'pos' : t === 'down' ? 'neg' : '';
+        if (pctView()) {
+          tip.innerHTML = `<b>${esc(s.day)}</b>` +
+            `<div class="r"><span>Day P&amp;L</span><span class="${cls}">${esc(s.pct)}</span></div>` +
+            (s.stn !== '0' ? `<div class="r"><span>Stocks · ${esc(s.stn)}</span><span class="${tc(s.stone)}">${esc(s.spct)}</span></div>` : '') +
+            (s.otn !== '0' ? `<div class="r"><span>Options · ${esc(s.otn)}</span><span class="${tc(s.otone)}">${esc(s.opct)}</span></div>` : '') +
+            `<div class="r"><span>Orders</span><span>${esc(s.trades)} · ${esc(s.won)} won · ${esc(s.lost)} lost</span></div>` +
+            (s.pending !== '0' ? `<div class="r"><span>Pending</span><span>${esc(s.pending)}</span></div>` : '');
+        } else
         tip.innerHTML = `<b>${esc(s.day)}</b>` +
           `<div class="r"><span>Net P&amp;L</span><span class="${cls}">${esc(s.net)} (${esc(s.pct)})</span></div>` +
           `<div class="r"><span>Realized</span><span>${esc(s.gross)} (${esc(s.gpct)})</span></div>` +
@@ -572,14 +911,21 @@
     d.addEventListener('mouseleave', () => tip.classList.remove('show'));
   });
 
-  // summary tabs (remembered)
+  // summary tabs, remembered for each view (the % view starts on the days)
   const tabs = document.querySelector('[data-tabs="summary"]');
+  const tabKey = () => pctView() ? 'pnlTabPct' : 'pnlTab';
   const show = key => {
     tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.tab === key));
     document.querySelectorAll('[data-panel]').forEach(p => p.classList.toggle('on', p.dataset.panel === key));
   };
-  tabs.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; show(b.dataset.tab); try { localStorage.setItem('pnlTab', b.dataset.tab); } catch (_) {} });
-  try { const k = localStorage.getItem('pnlTab'); if (k && tabs.querySelector(`[data-tab="${k}"]`)) show(k); } catch (_) {}
+  function showTab() {
+    let k = null;
+    try { k = localStorage.getItem(tabKey()); } catch (_) {}
+    if (!k || !tabs.querySelector(`[data-tab="${k}"]`)) k = pctView() ? 'days' : 'months';
+    show(k);
+  }
+  tabs.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; show(b.dataset.tab); try { localStorage.setItem(tabKey(), b.dataset.tab); } catch (_) {} });
+  showTab();
 
   // Score now: replay the finished orders not scored yet, then reload
   const btn = document.getElementById('scoreBtn'), txt = document.getElementById('scoreText');

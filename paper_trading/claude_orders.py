@@ -192,22 +192,79 @@ def _history_csv(rows, start, end, source, category=""):
     return resp
 
 
+def _history_xlsx(rows, start, end, source, category, scenario):
+    from django.http import HttpResponse
+
+    from . import claude_history_xlsx, claude_whatif
+
+    claude_whatif.details(rows)                                  # the entry and exit times, best and worst moves
+    data = claude_history_xlsx.build(
+        rows, start=start, end=end, source_label=claude_pnl.SOURCES.get(source, "All"),
+        category_label=claude_pnl.CATEGORIES[category], scenario=scenario.chips(), capital=claude_pnl.CAPITAL,
+        sources={k: v for k, v in claude_pnl.SOURCES.items() if k != "all"})
+    resp = HttpResponse(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    name = f"claude_orders_pnl_{start}_{end}_{source}{'_' + category if category else ''}{'_whatif' if scenario.active else ''}"
+    resp["Content-Disposition"] = f'attachment; filename="{name}.xlsx"'
+    return resp
+
+
+def _compare(base, now):
+    """The what-if against the recommendations as made: [(label, as made, what-if, kind)] for the page."""
+    def exits(g):
+        return {x["label"]: x["trades"] for x in g["exit"]}
+
+    b, n = base["total"], now["total"]
+    be, ne = exits(base["groups"]), exits(now["groups"])
+    rows = [("Orders", b["trades"], n["trades"], "n"), ("Net P&L", b["net"], n["net"], "inr"),
+            ("Net %", b["net_pct"], n["net_pct"], "pct"), ("Win rate", b["win_rate"], n["win_rate"], "rate"),
+            ("Target hits", be.get("Target", 0), ne.get("Target", 0), "n"),
+            ("Stop loss hits", be.get("Stop loss", 0), ne.get("Stop loss", 0), "n"),
+            ("15:20 exits", be.get("15:20 square-off", 0), ne.get("15:20 square-off", 0), "n")]
+    return [{"label": label, "a": a, "b": x, "kind": kind,
+             "d": round(x - a, 3) if a is not None and x is not None else None} for label, a, x, kind in rows]
+
+
+def _pct_view(summary):
+    """What the % view of the history page adds: each day's bar (its net % against the biggest day's), the stocks and
+    options by their net %, and the best and worst day by %."""
+    def bars(items):
+        top = max((abs(x["net_pct"]) for x in items), default=0)
+        for x in items:
+            x["bar"] = max(2, round(100 * abs(x["net_pct"]) / top)) if top and x["net_pct"] else 0
+        return items
+
+    scored = [(d, v) for d, v in summary["days"].items() if v["trades"] and v["net_pct"] is not None]
+    bars([v for _, v in scored])
+    scored = [(d, v["net_pct"]) for d, v in scored]
+    return {"stocks": bars(sorted(({**s} for s in summary["stocks"] if s["net_pct"] is not None), key=lambda s: -s["net_pct"])),
+            "best": max(scored, key=lambda x: x[1], default=None), "worst": min(scored, key=lambda x: x[1], default=None)}
+
+
 @require_GET
 @ensure_csrf_cookie
 def history(request):
     """The P&L calendar of the Claude Orders recommendations (claude_pnl.py) and the saved lists of one day."""
     from urllib.parse import urlencode
 
-    from . import claude_option_record, claude_options
+    from . import claude_option_record, claude_options, claude_whatif
     from .agents import option_orders                            # not at the top: its views import this module
     get, today = request.GET, svc.today_ist()
     rng, start, end = _history_range(get, today)
     source = get.get("source") if get.get("source") in claude_pnl.SOURCES else "all"
     category = get.get("category") if get.get("category") in ("stocks", "options") else ""
-    rows = claude_pnl.trades(start, end, source, category=category)
+    scenario, scenario_errors = claude_whatif.Scenario.from_query(get)     # a what-if: worked out here, never saved
+    rows = claude_pnl.trades(start, end, source, category=category, window=scenario.window)
+    base = None
+    if scenario.active:                                          # the recommendations as made, to compare with
+        base_rows = claude_pnl.trades(start, end, source, category=category) if scenario.window else rows
+        base = {"total": claude_pnl.summarise(base_rows)["total"], "groups": claude_pnl.groups(base_rows)}
+        claude_whatif.apply(rows, scenario)
     if get.get("format") == "csv":
         return _history_csv(rows, start, end, source, category)
+    if get.get("format") == "xlsx":
+        return _history_xlsx(rows, start, end, source, category, scenario)
     summary = claude_pnl.summarise(rows)
+    groups = claude_pnl.groups(rows)
     past = claude_pnl.picks(rows)                                # {stock: what its finished picks did}, for the counts beside it
     for t in rows:
         t["past"] = past.get(claude_pnl.pick_key(t["kind"], t["underlying"] if t["kind"] == "option" else t["code"]))
@@ -240,29 +297,40 @@ def history(request):
                           "source": claude_pnl.SOURCES.get(claude_pnl.source_of(row.payload), "Other"),
                           "placed": sum(1 for o in orders if o["paper"]) if opt else 0})
 
-    base = {"range": rng, "source": source, **({"category": category} if category else {})}
-    keep = {**base, **({"from": start.isoformat()} if rng == "custom" else {}), "to": end.isoformat()}
+    what_if = scenario.query()                                   # kept by every link and filter of the page
+    plain = {"range": rng, "source": source, **({"category": category} if category else {})}
+    keep_plain = {**plain, **({"from": start.isoformat()} if rng == "custom" else {}), "to": end.isoformat()}
+    keep = {**keep_plain, **what_if}
     span = (end - start).days + 1
 
     def link(**kw):
         return "?" + urlencode({k: v for k, v in {**keep, **kw}.items() if v is not None})
+
+    day_trades = [t for t in rows if t["day"] == day] if day else []
+    claude_whatif.details(day_trades)                            # entry / exit times and best / worst moves of the day
 
     prev_end, next_end = start - timedelta(days=1), min(end + timedelta(days=span), today)
     custom = rng == "custom"
     return render(request, "paper_trading/claude_orders_history.html", {
         "range": rng, "start": start, "end": end, "today": today, "source": source, "category": category,
         "sources": claude_pnl.SOURCES, "source_page": claude_pnl.PAGES.get(source), "capital": claude_pnl.CAPITAL,
-        "ranges": [(k, label, "?" + urlencode({**base, "range": k}), k == rng) for k, (label, _) in HISTORY_RANGES.items()],
+        "ranges": [(k, label, "?" + urlencode({**plain, **what_if, "range": k}), k == rng) for k, (label, _) in HISTORY_RANGES.items()],
         "prev_url": link(to=prev_end.isoformat(), **({"from": (start - timedelta(days=span)).isoformat()} if custom else {})),
         "next_url": link(to=next_end.isoformat(), **({"from": (next_end - timedelta(days=span - 1)).isoformat()} if custom else {}))
         if end < today else None,
-        "day_link": link(day=""), "csv_url": link(format="csv"), "keep": keep,
+        "day_link": link(day=""), "csv_url": link(format="csv"), "xlsx_url": link(format="xlsx"), "keep": keep,
+        "keep_plain": {**keep_plain, **({"day": day.isoformat()} if day else {})}, "what_if": what_if,
+        "wq": "&" + urlencode(what_if) if what_if else "",
+        "scenario": scenario, "scenario_errors": scenario_errors,
+        "reset_url": "?" + urlencode({**keep_plain, **({"day": day.isoformat()} if day else {})}) + "#whatif",
+        "compare": _compare(base, {"total": summary["total"], "groups": groups}) if base else None, "groups": groups,
         "category_links": [(c, label, link(category=c or None, day=day.isoformat() if day else None))
                            for c, label in claude_pnl.CATEGORIES.items()],
         "category_label": claude_pnl.CATEGORIES[category],
-        "summary": summary, "total": summary["total"], "calendar": claude_pnl.calendar(start, end, summary["days"], today, day),
+        "summary": summary, "total": summary["total"], "pv": _pct_view(summary),
+        "calendar": claude_pnl.calendar(start, end, summary["days"], today, day),
         "day": day, "day_summary": summary["days"].get(day) if day else None,
-        "day_trades": [t for t in rows if t["day"] == day] if day else [], "lists": lists,
+        "day_trades": day_trades, "lists": lists,
         "scoring": claude_record._running.locked()})
 
 

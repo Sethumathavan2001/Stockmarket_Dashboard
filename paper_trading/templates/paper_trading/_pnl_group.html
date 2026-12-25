@@ -1,0 +1,17 @@
+{% load pnl %}{% comment %}One analytics table of the history page: items = claude_pnl.groups()[...], title, first (the first column's name){% endcomment %}
+<div class="an-box">
+  <div class="an-title">{{ title }}</div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>{{ first }}</th><th>Orders</th><th>Won · Lost</th><th>Win rate</th><th class="v-amt">Net P&amp;L</th><th>Net %</th></tr></thead>
+    <tbody>
+    {% for g in items %}<tr>
+      <td class="nw"><b class="{% if g.label == 'BUY' or g.label == 'SELL' %}sd {{ g.label }}{% endif %}">{{ g.label }}</b></td>
+      <td class="num">{{ g.trades }}{% if g.pending %} <span class="muted">+{{ g.pending }}</span>{% endif %}</td>
+      <td class="num">{{ g.won }} · {{ g.lost }}</td>
+      <td class="num rate">{% if g.win_rate is not None %}<span class="wbar"><i style="width:{{ g.win_rate }}%"></i></span>{{ g.win_rate }}%{% else %}—{% endif %}</td>
+      <td class="num v-amt {{ g.net|tone }}">{% if g.trades %}{{ g.net|inr }}{% else %}—{% endif %}</td>
+      <td class="num {{ g.net_pct|tone }}"><b>{{ g.net_pct|pct }}</b></td>
+    </tr>{% empty %}<tr><td colspan="6" class="empty">No finished orders</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+</div>

@@ -16,8 +16,10 @@ NIFTY trade, its contract and side.  NIFTY samples (shown when the agents recomm
   SOURCES          the select on the page - all, claude, claude2, agent, agent2
   CATEGORIES       stocks and options (""), stocks, options
   source_of()      which of them a saved list belongs to ("other" for Claude chat: in All only)
-  trades()         [trade] of one source and category in a date range, scored or pending
+  trades()         [trade] of one source and category in a date range, scored or pending (window: only the lists made
+                   between two times of the day)
   summarise()      totals, days, months, stocks and sources of those trades
+  groups()         the same trades by exit, side, list time and conviction, for the analytics tables
   picks()          how every finished pick of a stock turned out: the profit / loss count beside it on the history page
   calendar()       one column per month, a row per week, a dot per weekday
 """
@@ -84,22 +86,31 @@ def _trade(row, rec, made, source, scored, now):
          "conviction": rec.get("conviction"), "stop_pct": rec.get("stop_pct"), "target_pct": rec.get("target_pct"),
          "status": "pending", "entry": None, "exit": None, "how": None, "qty": 0, "invested": 0.0, "gross": 0.0, "charges": 0.0,
          "net": 0.0, "gross_pct": None, "net_pct": None}
+    try:                                                         # the %s its replay used (claude_record.score)
+        t["rp_stop"], t["rp_target"] = float(rec["stop_pct"]), float(rec["target_pct"])
+    except (KeyError, TypeError, ValueError):
+        pass
     result = scored.get(rec["id"])
     if result is None and rec["id"] in scored:
         t["status"] = "no data"                                  # scored, but Angel One had no candles to replay
     elif result:
-        t.update(pct=result["pct"], result=result["result"])    # counted by picks() even when one share costs over CAPITAL
-        qty = int(CAPITAL // result["entry"]) if result["entry"] else 0
-        if qty:
-            gross, cost = _money(rec["side"], qty, result["entry"], result["exit"])
-            t.update(status="done", entry=result["entry"], exit=result["exit"], how=result["how"], qty=qty, gross=gross,
-                     charges=cost, net=round(gross - cost, 2), invested=round(qty * result["entry"], 2))
-            _rate(t)
-        else:
-            t["status"] = "no data"
+        settle_stock(t, result)
     if t["status"] == "pending":
         t["finished"] = claude_record.finished(made, now)       # its day is over: Score now can replay it
     return t
+
+
+def settle_stock(t, result):
+    """A stock trade's money from its replay: CAPITAL of stock, Angel One's charges ("no data" when one share costs more)."""
+    t.update(pct=result["pct"], result=result["result"])        # counted by picks() even when one share costs over CAPITAL
+    qty = int(CAPITAL // result["entry"]) if result["entry"] else 0
+    if qty:
+        gross, cost = _money(t["side"], qty, result["entry"], result["exit"])
+        t.update(status="done", entry=result["entry"], exit=result["exit"], how=result["how"], qty=qty, gross=gross,
+                 charges=cost, net=round(gross - cost, 2), invested=round(qty * result["entry"], 2))
+        _rate(t)
+    else:
+        t.update(status="no data", qty=0, invested=0.0, gross=0.0, charges=0.0, net=0.0, gross_pct=None, net_pct=None)
 
 
 def _option_money(side, qty, entry, exit_price):
@@ -128,29 +139,43 @@ def _option_trade(row, o, made, saved, source, scored, now):
          "conviction": o.get("conviction"), "stop_pct": o.get("stop_pct"), "target_pct": o.get("target_pct"),
          "status": "pending", "entry": None, "exit": None, "how": None, "qty": 0, "lots": 1, "invested": 0.0, "gross": 0.0,
          "charges": 0.0, "net": 0.0, "gross_pct": None, "net_pct": None, "underlying": con.get("symbol")}
+    from . import claude_option_record
+
+    margin = o.get("margin") if o["side"] == "SELL" else None
+    t.update(lot=_lot(o), saved=saved, contract_file=claude_option_record.contract_name(con),
+             margin_lot=float(margin) / max(int(o.get("lots") or 1), 1) if margin else None)
+    try:                                                         # the %s its replay used (claude_option_record.score)
+        t["rp_stop"], t["rp_target"] = claude_option_record._pcts(o)
+    except (KeyError, TypeError, ValueError):
+        pass
     result = scored.get(o["id"])
-    qty = _lot(o)
     if result is None and o["id"] in scored:
         t["status"] = "no data"                                  # Angel One had no candles of the contract
     elif result:
-        if qty:
-            gross, cost = _option_money(o["side"], qty, result["entry"], result["exit"])
-            margin = o.get("margin") if o["side"] == "SELL" else None
-            invested = float(margin) / max(int(o.get("lots") or 1), 1) if margin else qty * result["entry"]
-            t.update(status="done", entry=result["entry"], exit=result["exit"], how=result["how"], qty=qty, gross=gross,
-                     charges=cost, net=round(gross - cost, 2), pct=result["pct"], result=result["result"],
-                     invested=round(invested, 2))
-            _rate(t)
-        else:
-            t["status"] = "no data"
+        settle_option(t, result)
     if t["status"] == "pending":
         t["finished"] = claude_record.finished(saved, now)
     return t
 
 
-def trades(start, end, source="all", now=None, category=""):
+def settle_option(t, result):
+    """An option trade's money from its replay: one lot, Paper Trading 2's option charges; put in: the premium paid, or
+    the margin of a written option."""
+    qty = t["lot"]
+    if not qty:
+        t["status"] = "no data"
+        return
+    gross, cost = _option_money(t["side"], qty, result["entry"], result["exit"])
+    invested = t["margin_lot"] or qty * result["entry"]
+    t.update(status="done", entry=result["entry"], exit=result["exit"], how=result["how"], qty=qty, gross=gross,
+             charges=cost, net=round(gross - cost, 2), pct=result["pct"], result=result["result"], invested=round(invested, 2))
+    _rate(t)
+
+
+def trades(start, end, source="all", now=None, category="", window=None):
     """Every counted recommendation of this source from start to end (days), oldest first: the stocks (category
-    "stocks"), the option orders ("options"), or both ("")."""
+    "stocks"), the option orders ("options"), or both ("").  window: (from, to) times of the day - only the lists made
+    then (a stock repeated in later lists then counts from the first of them)."""
     from . import claude_option_record
     from .models import ClaudeOrderList
 
@@ -165,6 +190,8 @@ def trades(start, end, source="all", now=None, category=""):
             continue
         src = source_of(p)
         made = row.generated.astimezone(IST)
+        if window and not window[0] <= made.time().replace(tzinfo=None) <= window[1]:
+            continue
         if p.get("category") == "options":
             if category == "stocks":
                 continue
@@ -225,10 +252,15 @@ def _rate(b):
 
 
 def summarise(rows):
+    """Totals, days, months, stocks and sources of these trades.  The totals, each day and each month also have
+    "by_kind": {"stock": totals, "option": totals} of the kinds they have - the stocks and options apart, for the % view."""
     total, days, months, stocks, sources = _blank(), {}, {}, {}, {}
+    kinds = {}                                       # {None (all) | day | (year, month): {"stock" | "option": totals}}
     for t in rows:
         _add(total, t)
         _add(days.setdefault(t["day"], _blank()), t)
+        for at in (None, t["day"], (t["day"].year, t["day"].month)):
+            _add(kinds.setdefault(at, {}).setdefault(t.get("kind", "stock"), _blank()), t)
         _add(months.setdefault((t["day"].year, t["day"].month), _blank()), t)
         if t["status"] == "done":
             s = stocks.setdefault(t["code"], {**_blank(), "symbol": t["symbol"], "name": t["name"], "buys": 0, "sells": 0,
@@ -247,12 +279,47 @@ def summarise(rows):
     total["unscored"] = sum(1 for t in rows if t["status"] == "pending" and t.get("finished"))
     total["avg"] = round(total["net"] / total["trades"], 2) if total["trades"] else None
     order = list(SOURCES) + ["other"]
+    split = lambda at: {k: _rate(v) for k, v in kinds.get(at, {}).items()}
+    total["by_kind"] = split(None)
     return {"total": _rate(total),
-            "days": {d: _rate(v) for d, v in sorted(days.items(), reverse=True)},
-            "months": [{"year": y, "month": m, "first": date(y, m, 1), "last": date(y, m, _cal.monthrange(y, m)[1]), **_rate(v)}
+            "days": {d: {**_rate(v), "by_kind": split(d)} for d, v in sorted(days.items(), reverse=True)},
+            "months": [{"year": y, "month": m, "first": date(y, m, 1), "last": date(y, m, _cal.monthrange(y, m)[1]), **_rate(v),
+                        "by_kind": split((y, m))}
                        for (y, m), v in sorted(months.items(), reverse=True)],
             "stocks": sorted((_rate(s) for s in stocks.values()), key=lambda s: (-s["net"], s["symbol"])),
             "sources": sorted((_source(s) for s in sources.values() if s["trades"] or s["pending"]), key=lambda s: order.index(s["key"]))}
+
+
+HOW = {"target": "Target", "stop loss": "Stop loss", "square-off": "15:20 square-off"}
+TIME_SLOTS = [("09:15", "10:00"), ("10:00", "11:00"), ("11:00", "12:00"), ("12:00", "13:00"), ("13:00", "14:00"), ("14:00", "15:30")]
+
+
+def _slot(made):
+    hm = made.strftime("%H:%M")
+    for a, b in TIME_SLOTS:
+        if a <= hm < b:
+            return f"{a} - {b if b != '15:30' else '15:20'}"
+    return "Before 09:15" if hm < "09:15" else "After 15:20"
+
+
+def groups(rows):
+    """{"exit", "side", "time", "conviction": [{"label", totals...}]} of these trades, for the analytics tables.  Exit counts
+    the finished trades only; the others count the pending ones too, like the totals."""
+    def by(key, order=None):
+        out = {}
+        for t in rows:
+            k = key(t)
+            if k is not None:
+                _add(out.setdefault(k, _blank()), t)
+        keys = sorted(out, key=lambda k: order.index(k) if order and k in order else len(order or []))
+        return [{"label": k, **_rate(out[k])} for k in keys]
+
+    slots = [f"{a} - {b if b != '15:30' else '15:20'}" for a, b in TIME_SLOTS]
+    return {"exit": by(lambda t: HOW.get(t["how"], t["how"]) if t["status"] == "done" else None, list(HOW.values())),
+            "side": by(lambda t: t["side"], ["BUY", "SELL"]),
+            "time": by(lambda t: _slot(t["made"]), ["Before 09:15", *slots, "After 15:20"]),
+            "conviction": by(lambda t: (t.get("conviction") or "—").title() if t.get("conviction") else "—",
+                             ["Highest", "Very High", "High", "Higher", "Medium", "Low", "Lower", "—"])}
 
 
 def pick_key(kind, code):
