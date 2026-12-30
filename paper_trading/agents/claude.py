@@ -42,7 +42,10 @@ Manager and a Portfolio / Exposure agent run after the Judge and can still veto.
 Indices (kind "index", codes like NIFTY.IDX) are traded through index options: BUY = the index goes up (an at-the-money
 call), SELL = it goes down (an at-the-money put). Indices have no volume, news, board or Live page reports.
 In the app's own one-year replay, picks carried only by short-term forecasts and price action lost money; agreement
-from Stock Behaviour, tested patterns or history, and not chasing a stock already 4%+ from its previous close, paid.
+from Stock Behaviour or history, and not chasing a stock already 4%+ from its previous close, paid.
+ml and candles are weak evidence: checked on sessions they had not seen (2026), "edge" forecasts and "Reliable" patterns
+were right about half the time, whatever their tested figures say, and gained less than the costs. Use them as
+background only, never as a main reason for a trade or for confidence.
 Rules: use only the reports given - every number you state must come from them. Prices in INR. Use the codes exactly
 as given. Plain text, no markdown."""
 

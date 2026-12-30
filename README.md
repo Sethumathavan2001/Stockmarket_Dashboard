@@ -144,6 +144,10 @@ Open <http://127.0.0.1:8000/>.
    - Symbols that fail, or for which Yahoo has no data, are listed in `logs/fetch_errors/<job>_<time>.log`.
      The page links to the file.
    - Yahoo keeps only about 60 days of 5-minute data, so run the 5-minute download regularly.
+   - When a stock has split, the download brings its older rows to the new price scale (listed as SPLIT in the log).
+   - `python manage.py repair_candles` repairs what is already stored: split breaks (checked against Yahoo's split
+     list) and 5-minute sessions older than Yahoo keeps (from Angel One). Add `--dry-run` to see the changes first, and
+     run it after market hours. Rows changed by a split are saved in `logs/candle_repair/` beforehand.
 3. **Analysis:** press **Refresh** on `/analysis/` to recompute the low / high statistics.
 4. **Prediction models (optional):**
    ```bash

@@ -289,7 +289,18 @@
   .mark-chips{ display:flex; flex-wrap:wrap; gap:4px; }
   .mark-chip{ display:inline-flex; align-items:center; gap:4px; background:#FEF3C7; color:#92400E; border-radius:999px; padding:2px 4px 2px 9px; font-size:11.5px; font-family:'JetBrains Mono',monospace; }
   .mark-chip button, .mark-clear{ border:none; background:none; cursor:pointer; color:#92400E; font-size:11px; padding:0 4px; }
-  .chart-box{ position:relative; }
+  .chart-box{ position:relative; user-select:none; -webkit-user-select:none; }
+  /* drag-to-measure on the candles (as on the Chart page) */
+  .measure-box{ display:none; position:absolute; pointer-events:none; z-index:6; border:1px solid; border-radius:2px; }
+  .measure-box.up{ background:rgba(14,169,104,.12); border-color:var(--green); }
+  .measure-box.down{ background:rgba(229,72,77,.12); border-color:var(--red); }
+  .measure-label{ display:none; position:absolute; pointer-events:none; z-index:11; padding:5px 9px; border-radius:6px;
+    color:#fff; font-family:'JetBrains Mono',monospace; font-size:11.5px; line-height:1.45; white-space:nowrap;
+    box-shadow:0 2px 6px rgba(16,24,40,.18); }
+  .measure-label.up{ background:var(--green); }
+  .measure-label.down{ background:var(--red); }
+  .measure-label b{ font-size:12.5px; }
+  .chart-hint{ padding:4px 10px 2px; font-size:11.5px; color:var(--text-muted); }
   /* ---------- order type / limit ---------- */
   .ot-seg button.active{ background:var(--navy-800); color:#fff; }
   .limit-note{ font-size:11.5px; color:var(--text-muted); margin-top:4px; }
@@ -397,7 +408,10 @@
           <div class="ohlc-legend" id="ohlcLegend"></div>
           <div id="chart"></div>
           <canvas class="fp-canvas" id="fpCanvas" hidden></canvas>
+          <div class="measure-box" id="mBox"></div>
+          <div class="measure-label" id="mLabel"></div>
         </div>
+        <div class="chart-hint">Drag on the chart to measure · Shift + drag to move along the time axis · scroll on the price axis for height, on the time axis for width · double-click an axis to reset it</div>
         <div class="chart-empty" id="chartEmpty">Select a company, choose Live or Old, then press Show.</div>
       </div>
 
@@ -637,6 +651,7 @@ const S = {
   orderType: 'MARKET',                                  // order ticket: MARKET or LIMIT
   tf: '5m', min1: null, min1Shown: 0,                   // chart timeframe; 1-minute candles (Yahoo)
   marks: [], markLines: [], markMode: false,            // horizontal price marks on the chart
+  yZoom: null,                                          // {min, max}: price-axis height set with the mouse wheel
   idleTimer: null, limitBusy: false, limitRetry: {}, tab: 'positions',
 };
 // Strategy signals: data from the server, which strategies are shown, and what is drawn on the chart.
@@ -651,6 +666,7 @@ const els = {
   qSymbol: $('qSymbol'), qName: $('qName'), qLtp: $('qLtp'), qChg: $('qChg'), qBadge: $('qBadge'), qClock: $('qClock'),
   chart: $('chart'), chartEmpty: $('chartEmpty'), legend: $('ohlcLegend'),
   fpCanvas: $('fpCanvas'), fpLegend: $('fpLegend'), fpInfo: $('fpInfo'), viewToggle: $('viewToggle'), fullBtn: $('fullBtn'),
+  mBox: $('mBox'), mLabel: $('mLabel'),
   replay: $('replayControls'), playBtn: $('playBtn'), nextBtn: $('nextBtn'), restartBtn: $('restartBtn'),
   speed: $('speedSelect'), simClock: $('simClock'),
   posTable: $('positionsTable'), ordTable: $('ordersTable'),
@@ -851,6 +867,8 @@ function initChart() {
       horzLine: { color: 'rgba(18,59,122,.35)', labelBackgroundColor: '#123B7A' },
     },
     watermark: { visible: true, text: '', fontSize: 44, fontFamily: 'Inter, sans-serif', fontStyle: '700', color: 'rgba(18,59,122,.06)' },
+    // a plain drag on the candles measures (see the measure tools below); Shift + drag moves the chart
+    handleScroll: { mouseWheel: true, pressedMouseMove: false, horzTouchDrag: true, vertTouchDrag: true },
   });
   S.series = S.chart.addCandlestickSeries({
     upColor: '#0EA968', downColor: '#E5484D', borderVisible: false,
@@ -858,6 +876,7 @@ function initChart() {
     // Price lines don't affect autoscale on their own - widen the range so the
     // previous-day levels and the position's SL / target stay visible.
     autoscaleInfoProvider: (original) => {
+      if (S.yZoom) return { priceRange: { minValue: S.yZoom.min, maxValue: S.yZoom.max } };   // height set on the price axis
       const res = original();
       const extra = FP.on ? [] : extraScalePrices();     // footprint: fit the candles only, so each gets more rows
       if (!res || !res.priceRange || !extra.length) return res;
@@ -880,6 +899,203 @@ function initChart() {
     showLegend(bar || S.lastBar);
   });
   new ResizeObserver(() => S.chart.applyOptions({ width: els.chart.clientWidth })).observe(els.chart);
+  wireMeasureTools();
+}
+
+/* ======================================================================
+   drag-to-measure and axis zoom (as on the Chart page)
+   - drag on the candles: a box from where the drag started to where it is, with the % move,
+     the points, the price from -> to, and how many bars / how long. A click without a drag
+     (or Esc) clears it. It is kept as prices and bar positions, so it stays on its candles
+     while the chart updates, zooms or moves.
+   - Shift + drag on the candles moves the chart along the time axis.
+   - mouse wheel on the price axis: taller / shorter candles (the price under the mouse stays put);
+     on the time axis: wider / narrower candles. The wheel on the candles keeps the chart's own zoom.
+   - double-click an axis to reset it.
+   ====================================================================== */
+const MZ = { m: null, drag: false, pan: null, raf: 0, sig: '', wheel: null, wheelRaf: 0 };
+const MZ_MIN_BARS = 5;                           // the time axis never zooms in further than this many candles
+
+// Where the mouse is on the chart and which part it is over: 'plot' (the candles), 'price' (the price axis
+// on the right) or 'time' (the time axis underneath). x / y are in the chart's own pixels.
+function chartZone(e) {
+  const r = els.chart.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  const w = els.chart.clientWidth - S.chart.priceScale('right').width();
+  const h = els.chart.clientHeight - S.chart.timeScale().height();
+  let zone = null;
+  if (x >= 0 && y >= 0 && x <= els.chart.clientWidth && y <= els.chart.clientHeight) {
+    if (y < h) zone = x < w ? 'plot' : 'price';
+    else if (x < w) zone = 'time';
+  }
+  return { x, y, w, h, zone };
+}
+
+const mzDur = (m) => (m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ' ' + (m % 60) + 'm' : ''}`);
+
+// The time axis as a straight line through two neighbouring bars: pixel x <-> bar position, with fractions
+// (the chart's own coordinateToLogical rounds to a whole bar, which made the box and the zoom jump).
+function timeMap() {
+  const ts = S.chart.timeScale(), r = ts.getVisibleLogicalRange();
+  if (!r) return null;
+  const L = Math.round(r.from), c0 = ts.logicalToCoordinate(L), c1 = ts.logicalToCoordinate(L + 1);
+  if (c0 == null || c1 == null || c1 === c0) return null;
+  const px = c1 - c0;
+  return { px, toL: (x) => L + (x - c0) / px, toX: (l) => c0 + (l - L) * px };
+}
+
+function clearMeasure() {
+  MZ.m = null; MZ.drag = false; MZ.sig = '';
+  els.mBox.style.display = 'none';
+  els.mLabel.style.display = 'none';
+}
+
+function drawMeasure() {
+  const m = MZ.m;
+  if (!m || !m.moved) return;
+  const tm = timeMap();
+  const x0 = tm ? tm.toX(m.l0) : null, x1 = tm ? tm.toX(m.l1) : null;
+  const y0 = S.series.priceToCoordinate(m.p0), y1 = S.series.priceToCoordinate(m.p1);
+  const w = els.chart.clientWidth - S.chart.priceScale('right').width();
+  const h = els.chart.clientHeight - S.chart.timeScale().height();
+  const sig = [x0, x1, y0, y1, w, h, FP.bars.length].join('|');
+  if (sig === MZ.sig) return;                    // nothing moved since the last frame
+  MZ.sig = sig;
+  if ([x0, x1, y0, y1].some((v) => v == null)) { els.mBox.style.display = 'none'; els.mLabel.style.display = 'none'; return; }
+
+  const cx = (v) => Math.max(0, Math.min(w, v)), cy = (v) => Math.max(0, Math.min(h, v));
+  const left = cx(Math.min(x0, x1)), right = cx(Math.max(x0, x1));
+  const top = cy(Math.min(y0, y1)), bottom = cy(Math.max(y0, y1));
+  const offX = els.chart.offsetLeft, offY = els.chart.offsetTop;
+  const up = m.p1 >= m.p0, cls = up ? 'up' : 'down';
+  els.mBox.className = `measure-box ${cls}`;
+  Object.assign(els.mBox.style, { display: 'block', left: `${offX + left}px`, top: `${offY + top}px`,
+                                  width: `${right - left}px`, height: `${bottom - top}px` });
+
+  const pct = (m.p1 - m.p0) / m.p0 * 100, pts = m.p1 - m.p0;
+  const n = FP.bars.length, at = (l) => Math.max(0, Math.min(n - 1, Math.round(l)));
+  const i0 = at(m.l0), i1 = at(m.l1), bars = Math.abs(i1 - i0);
+  const mins = n ? Math.round(Math.abs(FP.bars[i1].time - FP.bars[i0].time) / 60) : 0;
+  els.mLabel.className = `measure-label ${cls}`;
+  els.mLabel.innerHTML = `<b>${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%</b> (${pts >= 0 ? '+' : ''}${pts.toFixed(2)})`
+    + `<div>${m.p0.toFixed(2)} → ${m.p1.toFixed(2)}</div><div>${bars} bar${bars === 1 ? '' : 's'} · ${mzDur(mins)}</div>`;
+  els.mLabel.style.display = 'block';
+
+  // above the box when the move is up, below it when down; kept inside the chart
+  const lw = els.mLabel.offsetWidth, lh = els.mLabel.offsetHeight;
+  let lx = offX + (left + right) / 2 - lw / 2;
+  let ly = up ? offY + top - lh - 6 : offY + bottom + 6;
+  lx = Math.max(offX + 2, Math.min(offX + els.chart.clientWidth - lw - 2, lx));
+  ly = Math.max(offY + 2, Math.min(offY + els.chart.clientHeight - lh - 2, ly));
+  els.mLabel.style.left = `${lx}px`;
+  els.mLabel.style.top = `${ly}px`;
+}
+
+function measureLoop() {                         // keeps the box on its candles while the chart changes
+  MZ.raf = 0;
+  if (!MZ.m) return;
+  drawMeasure();
+  MZ.raf = requestAnimationFrame(measureLoop);
+}
+
+// Price axis: the price under the mouse stays where it is and the range around it grows (f > 1) or shrinks.
+// The new range is kept in S.yZoom, which the candle series' autoscale returns while it is set.
+function zoomPrice(z, f) {
+  const top = S.series.coordinateToPrice(0), bot = S.series.coordinateToPrice(z.h);
+  const a = S.series.coordinateToPrice(Math.max(0, Math.min(z.h, z.y)));
+  if (top == null || bot == null || a == null) return;
+  const t2 = a + (top - a) * f, b2 = a - (a - bot) * f, span = t2 - b2;
+  if (!(span > 0) || span < Math.abs(a) * 0.0005 || span > Math.abs(a)) return;
+  const sm = S.series.priceScale().options().scaleMargins;      // the range sits inside these margins
+  S.yZoom = { min: b2 + sm.bottom * span, max: t2 - sm.top * span };
+  refreshScale();
+}
+
+// Time axis: the candle under the mouse stays where it is and the number of candles shown changes.
+function zoomTime(z, f) {
+  const ts = S.chart.timeScale(), r = ts.getVisibleLogicalRange(), tm = timeMap();
+  if (!r || !tm) return;
+  const a = tm.toL(Math.max(0, Math.min(z.w, z.x)));
+  const span = r.to - r.from;
+  const span2 = Math.max(MZ_MIN_BARS, Math.min(span * f, Math.max(span, FP.bars.length + 10)));
+  if (Math.abs(span2 - span) < 0.01) return;
+  const from = a - (a - r.from) * (span2 / span);
+  ts.setVisibleLogicalRange({ from, to: from + span2 });
+}
+
+function wireMeasureTools() {
+  const box = els.chart;
+
+  box.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || !FP.bars.length) return;
+    const z = chartZone(e);
+    if (z.zone !== 'plot') return;
+    const tm = timeMap();
+    if (!tm) return;
+    if (e.shiftKey) {                            // Shift + drag: move the chart
+      const r = S.chart.timeScale().getVisibleLogicalRange();
+      if (r && tm.px > 0) MZ.pan = { x: e.clientX, from: r.from, to: r.to, px: tm.px };
+      e.preventDefault();
+      return;
+    }
+    clearMeasure();
+    if (S.markMode) return;                      // the click drops a "Mark price" line instead
+    const l = tm.toL(z.x), p = S.series.coordinateToPrice(z.y);
+    if (p == null) return;
+    MZ.m = { l0: l, p0: p, l1: l, p1: p, x0: z.x, y0: z.y, moved: false };
+    MZ.drag = true;
+    e.preventDefault();
+  }, true);
+
+  window.addEventListener('mousemove', (e) => {
+    if (MZ.pan) {
+      const d = (e.clientX - MZ.pan.x) / MZ.pan.px;
+      S.chart.timeScale().setVisibleLogicalRange({ from: MZ.pan.from - d, to: MZ.pan.to - d });
+      return;
+    }
+    if (!MZ.drag || !MZ.m) return;
+    const z = chartZone(e), m = MZ.m;
+    const x = Math.max(0, Math.min(z.w, z.x)), y = Math.max(0, Math.min(z.h, z.y));
+    const tm = timeMap(), p = S.series.coordinateToPrice(y);
+    if (!tm || p == null) return;
+    m.l1 = tm.toL(x); m.p1 = p;
+    if (Math.abs(x - m.x0) > 3 || Math.abs(y - m.y0) > 3) m.moved = true;
+    if (m.moved && !MZ.raf) MZ.raf = requestAnimationFrame(measureLoop);
+  });
+
+  window.addEventListener('mouseup', () => {
+    MZ.pan = null;
+    if (!MZ.drag) return;
+    MZ.drag = false;
+    if (MZ.m && !MZ.m.moved) clearMeasure();     // a click without a drag clears it
+  });
+
+  // the wheel on an axis: batched to one redraw per frame
+  box.addEventListener('wheel', (e) => {
+    if (!FP.bars.length) return;
+    const z = chartZone(e);
+    if (z.zone !== 'price' && z.zone !== 'time') return;            // on the candles the chart's own zoom stays
+    e.preventDefault();                                             // don't scroll the page
+    e.stopPropagation();
+    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    const f = Math.exp(Math.max(-300, Math.min(300, dy)) * 0.0015);  // scroll up = taller / wider candles
+    if (MZ.wheel && MZ.wheel.zone === z.zone) { MZ.wheel.f *= f; MZ.wheel.z = z; }
+    else MZ.wheel = { zone: z.zone, z, f };
+    if (MZ.wheelRaf) return;
+    MZ.wheelRaf = requestAnimationFrame(() => {
+      MZ.wheelRaf = 0;
+      const q = MZ.wheel;
+      MZ.wheel = null;
+      if (q) (q.zone === 'price' ? zoomPrice : zoomTime)(q.z, q.f);
+    });
+  }, { capture: true, passive: false });
+
+  // double-click on the price axis lets go of the wheel height too (the chart resets the axis itself)
+  box.addEventListener('dblclick', (e) => {
+    if (chartZone(e).zone === 'price' && S.yZoom) { S.yZoom = null; refreshScale(); }
+  }, true);
+
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') clearMeasure(); });
 }
 
 /* ======================================================================
@@ -1157,6 +1373,7 @@ function setView(view) {
   els.viewToggle.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   if (on === FP.on) return;
   FP.on = on;
+  S.yZoom = null;                                // the footprint fits its own height
   try { localStorage.setItem('paper:chartView', view); } catch (e) { /* storage off */ }
   const clear = 'rgba(0,0,0,0)';
   S.series.applyOptions(on
@@ -2457,6 +2674,7 @@ function stopAll() {
   clearPrevLines();
   S.prev = null;
   clearSignals();
+  S.yZoom = null; clearMeasure();               // a new stock / day starts with a fresh chart
   S.series.setData([]);
 }
 
@@ -2773,7 +2991,7 @@ els.updateBracket.addEventListener('click', () => updateBracketLevels());
 LV.sl.clr.addEventListener('click', () => updateBracketLevels({ clear_stop_loss: true }));
 LV.tgt.clr.addEventListener('click', () => updateBracketLevels({ clear_target: true }));
 els.prevLegend.addEventListener('change', (e) => {
-  if (e.target && e.target.id === 'prevFit') { S.fitPrev = e.target.checked; refreshScale(); }
+  if (e.target && e.target.id === 'prevFit') { S.fitPrev = e.target.checked; S.yZoom = null; refreshScale(); }
 });
 
 els.sigOnly.addEventListener('change', () => {

@@ -11,6 +11,7 @@ from django.db import connection
 from django.http import FileResponse, Http404
 from django.shortcuts import render, get_object_or_404
 from django.db.models import Count
+from . import candle_repair
 from .models import Company, DailyData, FiveMinuteData
 from collections import defaultdict
 
@@ -506,6 +507,8 @@ def _daily_worker(task_id):
                 daily_objects,
                 ignore_conflicts=True,
             )
+            if candle_repair.jumped(last_close, df["Open"].iloc[0]):
+                _repair_split(task_id, company)
 
             inserted_rows += len(daily_objects)
 
@@ -760,6 +763,8 @@ def _five_minute_worker(task_id):
                 objects,
                 ignore_conflicts=True,
             )
+            if candle_repair.jumped(last_close, df["Open"].iloc[0]):
+                _repair_split(task_id, company)
 
             inserted_rows += len(objects)
 
@@ -846,6 +851,18 @@ def _record_no_data(task_id, code):
 def _record_exception(task_id, code, exc):
     print(f"Fetch failed for {code}: {exc}")
     _log_symbol_problem(task_id, code, "ERROR", f"{type(exc).__name__}: {exc}", traceback.format_exc())
+
+
+def _repair_split(task_id, company):
+    """The new candles don't follow on from the stored ones: if it was a split, bring the older rows to its scale."""
+    try:
+        fixed = candle_repair.fix_splits(company, since=date.today() - timedelta(days=180))["fixed"]
+    except Exception as exc:                          # the download itself went fine
+        _log_symbol_problem(task_id, company.code, "SPLIT CHECK", f"{type(exc).__name__}: {exc}")
+        return
+    for s in fixed:
+        _log_symbol_problem(task_id, company.code, "SPLIT", f"{s['table']} prices before {s['day']} divided by "
+                                                            f"{s['factor']:.4g} ({s['rows']} rows)")
 
 
 def fetch_error_log(request, name):
@@ -1196,6 +1213,17 @@ def _get_previous_day_ohlc(company_id, current_date):
     }
  
  
+def _previous_day_closes(company_id, previous_day):
+    """[["HH:MM", close], ...] of the previous trading day's 5-min candles (IST start times, oldest first), for the
+    chart page's "% from the previous day's close at a chosen time" row; [] when that day has no 5-min candles."""
+    if not previous_day:
+        return []
+    rows = (FiveMinuteData.objects.filter(company_id=company_id, timestamp__date=date.fromisoformat(previous_day["date"]))
+            .order_by("timestamp").values_list("timestamp", "close"))
+    ist = ZoneInfo("Asia/Kolkata")
+    return [[ts.astimezone(ist).strftime("%H:%M"), float(close)] for ts, close in rows if close is not None]
+
+
 MACD_FAST, MACD_SLOW, MACD_SIGNAL = 12, 26, 9
 MACD_WARMUP = 120          # earlier 5-min candles fed in first, so the day's first MACD values are settled
 
@@ -1312,6 +1340,7 @@ def chart_data(request):
                 "day_pct_change": day_pct_change,
                 "candles": candles,
                 "previous_day": previous_day,
+                "previous_day_closes": _previous_day_closes(company_id, previous_day),
             }
         )
  
@@ -1326,3 +1355,95 @@ def chart_data(request):
             "total_days": paginator.count,
         }
     )
+
+
+WEEKDAY_NAMES = {1: "Sunday", 2: "Monday", 3: "Tuesday", 4: "Wednesday", 5: "Thursday", 6: "Friday", 7: "Saturday"}
+
+
+def _chart_export_days(company_id, weekday, at, day_at=""):
+    """Every trading day chart_data has for this stock and weekday filter (all pages, newest first), with the prices the
+    chart page's table above each day uses: the day's open / high / low / close (its first open, highest high, lowest
+    low and last close), the previous day's close (_get_previous_day_ohlc) and, for at ("HH:MM", or ""), the close of the
+    previous day's 5-minute candle starting at that time or the last one before it (prevCandleAt on the page) and, for
+    day_at, the same of the day's own candles - only when the day's candles reach that time (dayCandleAt on the page) -
+    with the high and low after that candle (dayMoveRows on the page)."""
+    from bisect import bisect_left
+
+    ist = ZoneInfo("Asia/Kolkata")
+    num = lambda v: float(v) if v is not None else None            # noqa: E731
+    by_day = defaultdict(list)                                     # every weekday: the previous day may be another one
+    for ts, wd, o, h, l, c in (FiveMinuteData.objects.filter(company_id=company_id).order_by("timestamp")
+                               .values_list("timestamp", "weekday", "open", "high", "low", "close")):
+        by_day[ts.date()].append((ts, wd, num(o), num(h), num(l), num(c)))
+    daily = list(DailyData.objects.filter(company_id=company_id).order_by("date")
+                 .values_list("date", "open", "high", "low", "close"))
+    daily_dates = [d[0] for d in daily]
+
+    days = []
+    for day in sorted(by_day, reverse=True):
+        rows = [r for r in by_day[day] if not weekday or str(r[1]) == weekday]
+        if not rows:
+            continue
+        highs, lows = [r[3] for r in rows if r[3] is not None], [r[4] for r in rows if r[4] is not None]
+        i = bisect_left(daily_dates, day) - 1
+        if i >= 0 and all(v is not None for v in daily[i][1:]):
+            prev = {"date": daily[i][0].isoformat(), "close": float(daily[i][4])}
+        else:
+            prev = _get_previous_day_ohlc(company_id, day)          # the 5-minute fallback, as chart_data
+        at_time = at_close = None
+        if prev and at:
+            for ts, *_, c in by_day.get(date.fromisoformat(prev["date"]), []):
+                hhmm = ts.astimezone(ist).strftime("%H:%M")
+                if c is None:
+                    continue
+                if hhmm > at:
+                    break
+                at_time, at_close = hhmm, c
+        dayat_time = dayat_close = dayat_high = dayat_low = None
+        if day_at:
+            times = [(ts.astimezone(ist).strftime("%H:%M"), c) for ts, *_, c in rows if c is not None]
+            if times and times[0][0] <= day_at <= times[-1][0]:
+                dayat_time, dayat_close = [t for t in times if t[0] <= day_at][-1]
+                # the high and low from then on: the later candles' only, starting at that close - so the low is 0% when
+                # the price never went under it again (the whole day's low may be from before that time)
+                later = [r for r in rows if r[0].astimezone(ist).strftime("%H:%M") > dayat_time]
+                dayat_high = max([dayat_close] + [r[3] for r in later if r[3] is not None])
+                dayat_low = min([dayat_close] + [r[4] for r in later if r[4] is not None])
+        days.append({
+            "date": day, "weekday": WEEKDAY_NAMES.get(rows[0][1], ""),
+            "open": rows[0][2], "high": max(highs) if highs else None, "low": min(lows) if lows else None, "close": rows[-1][5],
+            "prev_date": date.fromisoformat(prev["date"]) if prev else None, "prev_close": prev["close"] if prev else None,
+            "at_time": at_time, "at_close": at_close, "dayat_time": dayat_time, "dayat_close": dayat_close,
+            "dayat_high": dayat_high, "dayat_low": dayat_low,
+        })
+    return days
+
+
+def chart_export(request):
+    """The chart page's DOWNLOAD EXCEL: the table above each day's chart for every day of the stock (all pages, the
+    Weekday filter kept) as an .xlsx file (market/chart_xlsx.py).
+
+    Query params: company (Company.id), weekday ('2'..'6' or blank, as chart_data), time ('HH:MM' of the "Prev day
+    candle" box, or blank), day_time ('HH:MM' of the "Same day candle" box, or blank)."""
+    from django.http import HttpResponse
+
+    from . import chart_xlsx
+
+    try:
+        company = Company.objects.get(id=int(request.GET.get("company", "")))
+    except (ValueError, Company.DoesNotExist):
+        return JsonResponse({"error": "Pick a company first."}, status=400)
+    weekday = request.GET.get("weekday", "").strip()
+    at, day_at = (request.GET.get(k, "").strip() for k in ("time", "day_time"))
+    at, day_at = (t if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t) else "" for t in (at, day_at))
+    days = _chart_export_days(company.id, weekday, at, day_at)
+    if not days:
+        return JsonResponse({"error": "No data found for this selection."}, status=404)
+    weekday_label = dict(WEEKDAY_CHOICES).get(weekday, weekday or "All")
+    data = chart_xlsx.build(company, days, weekday_label=weekday_label, at=at, day_at=day_at)
+    symbol = re.sub(r"[^A-Za-z0-9_-]+", "_", company.code.split(".")[0])
+    name = "_".join(p for p in (symbol, "day_moves", weekday_label if weekday else "", f"prev{at.replace(':', '')}" if at else "",
+                                f"day{day_at.replace(':', '')}" if day_at else "", days[0]["date"].isoformat()) if p)
+    resp = HttpResponse(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resp["Content-Disposition"] = f'attachment; filename="{name}.xlsx"'
+    return resp

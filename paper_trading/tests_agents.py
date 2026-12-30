@@ -1010,7 +1010,9 @@ class ComponentTests(SimpleTestCase):
                         {"in": "30 min", "p_up": 0.9, "ret_pct": 0.1, "accuracy": 0.5, "baseline": 0.52}],
              "reliable_library": [], "neighbors": 60}
         r = cp.candles({"patterns": p})
-        self.assertEqual((r["score"], r["confidence"]), (37, 60))          # 25 - 3 + 15; the untested 30 min is ignored
+        self.assertEqual((r["score"], r["confidence"]), (22, 60))          # 10 - 3 + 15; the untested 30 min is ignored
+        # the two tools that didn't hold up on unseen sessions weigh a quarter of an analyst whose record did
+        self.assertEqual([learning.load_weights()["RANGE_BOUND"][x] for x in ("ml", "candles", "behaviour")], [0.25, 0.25, 1.0])
         sig = lambda n, pts: {"signal": n, "points": pts, "counts": True}
         r = cp.board({"board": {"board_decision": "SELL", "board_conviction": "Medium", "board_score": -0.8,
                                 "signals": [sig("News", "down"), sig("Global markets", "up")]}})

@@ -83,6 +83,39 @@
   }
   .field select:focus{ outline:2px solid var(--blue-600); outline-offset:1px; }
 
+  /* ---------- Company search (beside the Company list) ---------- */
+  .field.search{ position:relative; min-width:240px; }
+  .field.search input{
+    background:#fff url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2364748B' stroke-width='2.4' stroke-linecap='round'><circle cx='11' cy='11' r='7'/><path d='M20 20l-3.5-3.5'/></svg>") no-repeat 11px center;
+    border:1px solid var(--border);
+    border-radius:8px;
+    padding:9px 12px 9px 32px;
+    font-family:inherit;
+    font-size:14px;
+    font-weight:500;
+    color:var(--text);
+    width:240px;
+  }
+  .field.search input:focus{ outline:2px solid var(--blue-600); outline-offset:1px; }
+  .field.time-field{ min-width:140px; }
+  .field.time-field input{
+    background:#fff; border:1px solid var(--border); border-radius:8px; padding:8px 10px;
+    font-family:inherit; font-size:14px; font-weight:500; color:var(--text); width:140px;
+  }
+  .field.time-field input:focus{ outline:2px solid var(--blue-600); outline-offset:1px; }
+  .suggest{
+    display:none; position:absolute; top:100%; left:0; z-index:30; margin:4px 0 0; padding:4px; list-style:none;
+    width:max(100%, 360px); max-height:330px; overflow-y:auto;
+    background:#fff; border:1px solid var(--border); border-radius:8px; box-shadow:0 8px 24px rgba(16,24,40,.14);
+  }
+  .suggest.open{ display:block; }
+  .suggest li{ display:flex; align-items:baseline; gap:10px; padding:7px 10px; border-radius:6px; cursor:pointer; font-size:13.5px; }
+  .suggest li .sym{ flex:none; min-width:104px; font-family:'JetBrains Mono',monospace; font-weight:700; color:var(--text); }
+  .suggest li .nm{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-muted); }
+  .suggest li mark{ background:none; color:var(--blue-600); }
+  .suggest li.active{ background:var(--blue-50); }
+  .suggest li.empty{ cursor:default; color:var(--text-muted); }
+
   .btn-primary{
     background:var(--blue-600);
     color:#fff;
@@ -96,6 +129,16 @@
   }
   .btn-primary:hover{ background:#255BC9; }
   .btn-primary:focus-visible{ outline:2px solid var(--navy-900); outline-offset:2px; }
+  .btn-download{                                           /* Download Excel, beside Show Chart once a chart is shown */
+    display:inline-flex; align-items:center; gap:7px;
+    background:#fff; color:var(--blue-600); border:1px solid var(--blue-600); border-radius:8px;
+    padding:9px 18px; font-size:14px; font-weight:600; cursor:pointer; transition:background .15s ease;
+  }
+  .btn-download[hidden]{ display:none; }
+  .btn-download:hover{ background:var(--blue-50); }
+  .btn-download:focus-visible{ outline:2px solid var(--navy-900); outline-offset:2px; }
+  .btn-download:disabled{ color:var(--text-muted); border-color:var(--border); background:#fff; cursor:progress; }
+  .btn-download svg{ width:16px; height:16px; flex:none; }
 
   /* ---------- Chart area ---------- */
   .chart-wrap{
@@ -146,6 +189,21 @@
   .pct-pill.up{ color:var(--green); background:var(--green-bg); }
   .pct-pill.down{ color:var(--red); background:var(--red-bg); }
   .pct-pill.flat{ color:var(--text-muted); background:var(--panel); }
+
+  /* ---------- the day's open / high / low / close in % (in the day header, beside the % pill) ---------- */
+  .day-head.has-moves{ flex-wrap:wrap; gap:6px 16px; padding-top:1px; padding-bottom:1px; }   /* kept as low as it goes */
+  .day-head .head-right{ display:flex; align-items:center; gap:14px; }
+  .day-moves{ border-collapse:separate; border-spacing:2px 1px; font-family:'JetBrains Mono',monospace; font-size:10px; line-height:10px; }
+  .day-moves th{ padding:0 6px; text-align:right; font-family:'Inter',system-ui,sans-serif; font-size:8.5px; font-weight:600;
+    line-height:9px; letter-spacing:.04em; text-transform:uppercase; color:var(--text-muted); }
+  .day-moves th.row{ padding-left:0; text-align:left; cursor:help; }
+  .day-moves td{ min-width:60px; padding:0 6px; border-radius:3px; text-align:right; font-weight:600; }
+  .day-moves td.up{ color:var(--green); background:var(--green-bg); }
+  .day-moves td.down{ color:var(--red); background:var(--red-bg); }
+  .day-moves td.flat{ color:var(--text-muted); background:var(--panel); }
+  .day-moves td[data-r]{ cursor:pointer; }
+  .day-moves td[data-r]:hover{ box-shadow:inset 0 0 0 1px currentColor; }
+  .day-moves td.picked{ box-shadow:inset 0 0 0 1.5px currentColor; }
   .day-chart{ padding:6px 10px 10px; }
 
   /* ---------- Previous-day legend ---------- */
@@ -240,6 +298,25 @@
   .sub-title i{ display:inline-block; width:12px; height:3px; border-radius:2px; vertical-align:middle; margin-right:5px; }
   .sub-title span{ text-transform:none; letter-spacing:0; font-weight:600; font-family:'JetBrains Mono',monospace; }
 
+  /* ---------- Drag-to-measure and axis zoom on the candle chart ---------- */
+  .chart-stage{ position:relative; user-select:none; -webkit-user-select:none; }
+  .chart-stage svg, .chart-stage svg *, .time-pane svg, .time-pane svg *{ cursor:inherit; }
+  .measure-box{ display:none; position:absolute; pointer-events:none; z-index:5; border:1px solid; border-radius:2px; }
+  .measure-box.up{ background:rgba(14,169,104,.12); border-color:var(--green); }
+  .measure-box.down{ background:rgba(229,72,77,.12); border-color:var(--red); }
+  .measure-label{ display:none; position:absolute; pointer-events:none; z-index:11; padding:5px 9px; border-radius:6px;
+    color:#fff; font-family:'JetBrains Mono',monospace; font-size:11.5px; line-height:1.45; white-space:nowrap;
+    box-shadow:0 2px 6px rgba(16,24,40,.18); }
+  .measure-label.up{ background:var(--green); }
+  .measure-label.down{ background:var(--red); }
+  .measure-label b{ font-size:12.5px; }
+  /* a click on a % in the table above the chart: the two prices it compares */
+  .measure-dot{ display:none; position:absolute; pointer-events:none; z-index:6; width:9px; height:9px; margin:-6px 0 0 -6px;
+    border-radius:50%; border:2px solid #fff; box-shadow:0 0 0 1px rgba(16,24,40,.45); background:#64748B; }
+  .measure-dot.up{ background:var(--green); }
+  .measure-dot.down{ background:var(--red); }
+  .chart-hint{ font-size:11.5px; color:var(--text-muted); }
+
   /* ApexCharts tooltip tweak */
   .apexcharts-tooltip{
     font-family:'JetBrains Mono',monospace !important;
@@ -256,12 +333,19 @@
     <div class="title">Market Charts <span class="tag">Intraday · 5-min candles</span></div>
   </div>
   <div class="filter-bar">
+    <div class="field search">
+      <label for="companySearch">Search</label>
+      <input type="search" id="companySearch" placeholder="Symbol or company name" autocomplete="off" spellcheck="false"
+             role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="companySuggest">
+      <ul class="suggest" id="companySuggest" role="listbox" aria-label="Matching companies"></ul>
+    </div>
+
     <div class="field">
       <label for="companySelect">Company</label>
       <select id="companySelect">
         <option value="">Select a company</option>
         {% for company in companies %}
-          <option value="{{ company.id }}">{{ company.code }} — {{ company.name }}</option>
+          <option value="{{ company.id }}" data-code="{{ company.code }}" data-name="{{ company.name }}">{{ company.code }} — {{ company.name }}</option>
         {% endfor %}
       </select>
     </div>
@@ -285,7 +369,21 @@
       </select>
     </div>
 
+    <div class="field time-field">
+      <label for="prevTimeInput" title="The table above each chart gets a row: the day's open, high, low and close in % from the close of the previous day's candle at this time">Prev day candle</label>
+      <input type="time" id="prevTimeInput" min="09:15" max="15:25" step="300">
+    </div>
+
+    <div class="field time-field">
+      <label for="dayTimeInput" title="The table above each chart gets a row: the day's open, high, low and close in % from the close of the same day's candle at this time">Same day candle</label>
+      <input type="time" id="dayTimeInput" min="09:15" max="15:25" step="300">
+    </div>
+
     <button class="btn-primary" id="showChartBtn">Show Chart</button>
+    <button type="button" class="btn-download" id="downloadBtn" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+      <span>Download Excel</span>
+    </button>
   </div>
 </div>
 
@@ -301,16 +399,81 @@ const weekdaySelect = document.getElementById('weekdaySelect');
 const pageSizeSelect = document.getElementById('pageSizeSelect');
 const showChartBtn = document.getElementById('showChartBtn');
 const chartWrap = document.getElementById('chartWrap');
+const prevTimeInput = document.getElementById('prevTimeInput');
+const dayTimeInput = document.getElementById('dayTimeInput');
+// the chosen times are remembered for the next visit
+for (const [input, key] of [[prevTimeInput, 'chartPrevDayTime'], [dayTimeInput, 'chartSameDayTime']]) {
+  try { input.value = localStorage.getItem(key) || ''; } catch (e) { /* storage blocked */ }
+  input.addEventListener('input', () => {
+    try { localStorage.setItem(key, input.value); } catch (e) { /* storage blocked */ }
+    refreshDayMoves();
+  });
+}
 
 let currentPage = 1;
+let dayData = [];                                         // each card's day (for redrawing its table)
 let activeCharts = [];
 const UP = '#0EA968', DOWN = '#E5484D', MACD_LINE = '#2F6FED', SIGNAL_LINE = '#CA8A04';
 const Y_WIDTH = 64;                                       // same y-axis width in all three panels so they line up
+const MIN_BARS = 5;                                       // the time axis never zooms in further than this many candles
 let dayStates = [];
+let dragIdx = null;                                       // the day card whose chart is being measured, if any
 
 showChartBtn.addEventListener('click', () => {
   currentPage = 1;
   loadChart();
+});
+
+// Download Excel: the table above each chart, for every day of the stock on screen (all pages, its Weekday filter),
+// with the date and weekday; the "Prev day candle" time is read when the button is clicked.
+const EXPORT_URL = "{% url 'market:chart_export' %}";
+const downloadBtn = document.getElementById('downloadBtn');
+const downloadLabel = downloadBtn.querySelector('span');
+let shown = null;                                         // {company, weekday} of the charts on screen
+
+function setDownload(q, data){                            // q: {company, weekday} the charts were loaded with; null hides it
+  shown = q;
+  downloadBtn.hidden = !q;
+  if (q) {
+    const opt = [...companySelect.options].find(o => o.value === q.company);
+    const wd = [...weekdaySelect.options].find(o => o.value === q.weekday);
+    downloadBtn.title = `All ${data.total_days} day(s) of ${opt ? opt.dataset.code : 'this stock'}`
+      + (q.weekday && wd ? ` (${wd.textContent.trim()}s only)` : '') + ', on every page, as an Excel file';
+  }
+}
+
+downloadBtn.addEventListener('click', async () => {
+  if (!shown || downloadBtn.disabled) return;
+  const params = new URLSearchParams({ company: shown.company, weekday: shown.weekday, time: prevTimeInput.value,
+                                       day_time: dayTimeInput.value });
+  downloadBtn.disabled = true;
+  downloadLabel.textContent = 'Preparing…';
+  let failed = '';
+  try {
+    const res = await fetch(`${EXPORT_URL}?${params.toString()}`);
+    if (!res.ok) {
+      let msg = 'Could not make the Excel file.';
+      try { msg = (await res.json()).error || msg; } catch (e) { /* not JSON */ }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const name = (/filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '') || [])[1] || 'day_moves.xlsx';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+  } catch (e) {
+    failed = e.message || 'Download failed';
+  }
+  downloadBtn.disabled = false;
+  downloadLabel.textContent = failed ? 'Download failed - try again' : 'Download Excel';
+  if (failed) {
+    downloadBtn.title = failed;
+    setTimeout(() => { downloadLabel.textContent = 'Download Excel'; }, 4000);
+  }
 });
 
 // /chart/?company=<id> (e.g. from the Analysis page) opens that stock straight away
@@ -320,10 +483,101 @@ if (initialCompany && [...companySelect.options].some(o => o.value === initialCo
   loadChart();
 }
 
+// ---------- Company search: type a symbol or a name, pick a match -> the Company list follows and the chart loads
+const companySearch = document.getElementById('companySearch');
+const companySuggest = document.getElementById('companySuggest');
+const SEARCH_LIMIT = 15;
+const searchIndex = [...companySelect.options].filter(o => o.value).map(o => {
+  const code = o.dataset.code || '', name = o.dataset.name || '';
+  const sym = code.replace(/\.(NS|BO|IDX)$/i, '');
+  return { id: o.value, sym, name, symU: sym.toUpperCase(), nameU: name.toUpperCase(), codeU: code.toUpperCase() };
+});
+let matches = [], activeMatch = -1;
+
+function escapeHtml(s){
+  return s.replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
+}
+function markMatch(text, q){
+  const i = text.toUpperCase().indexOf(q);
+  if (i < 0) return escapeHtml(text);
+  return escapeHtml(text.slice(0, i)) + '<mark>' + escapeHtml(text.slice(i, i + q.length)) + '</mark>'
+    + escapeHtml(text.slice(i + q.length));
+}
+// -1 = no match; otherwise lower is better: the symbol itself, a symbol starting with it, a name starting with it,
+// a word of the name starting with it, then anything containing it.  Every typed word has to appear somewhere.
+function rankCompany(c, q, words){
+  if (!words.every(w => c.codeU.includes(w) || c.nameU.includes(w))) return -1;
+  if (c.symU === q) return 0;
+  if (c.symU.startsWith(q)) return 1;
+  if (c.nameU.startsWith(q)) return 2;
+  if (c.nameU.includes(' ' + q)) return 3;
+  return c.symU.includes(q) ? 4 : 5;
+}
+function closeSuggest(){
+  companySuggest.classList.remove('open');
+  companySearch.setAttribute('aria-expanded', 'false');
+  companySearch.removeAttribute('aria-activedescendant');
+  activeMatch = -1;
+}
+function setActive(i){
+  const items = companySuggest.querySelectorAll('li[data-i]');
+  items.forEach((li, k) => { li.classList.toggle('active', k === i); li.setAttribute('aria-selected', k === i ? 'true' : 'false'); });
+  activeMatch = i;
+  if (items[i]) { items[i].scrollIntoView({ block: 'nearest' }); companySearch.setAttribute('aria-activedescendant', items[i].id); }
+}
+function showSuggest(){
+  const typed = companySearch.value.trim();
+  const q = typed.toUpperCase();
+  if (!q) { closeSuggest(); return; }
+  const words = q.split(/\s+/);
+  matches = searchIndex.map(c => [rankCompany(c, q, words), c]).filter(([r]) => r >= 0)
+    .sort((a, b) => a[0] - b[0] || a[1].sym.localeCompare(b[1].sym))
+    .slice(0, SEARCH_LIMIT).map(([, c]) => c);
+  companySuggest.innerHTML = matches.length
+    ? matches.map((c, i) => `<li role="option" id="companyOpt${i}" data-i="${i}">`
+        + `<span class="sym">${markMatch(c.sym, q)}</span><span class="nm">${markMatch(c.name, q)}</span></li>`).join('')
+    : `<li class="empty">No company matches "${escapeHtml(typed)}"</li>`;
+  companySuggest.classList.add('open');
+  companySearch.setAttribute('aria-expanded', 'true');
+  setActive(matches.length ? 0 : -1);
+}
+function pickCompany(c){
+  companySelect.value = c.id;                                              // the Company list shows the pick
+  companySearch.value = '';                                                // and the box is ready for the next search
+  closeSuggest();
+  currentPage = 1;
+  loadChart();
+}
+
+companySearch.addEventListener('input', showSuggest);
+companySearch.addEventListener('focus', showSuggest);                      // back in the box: its matches again
+companySearch.addEventListener('blur', closeSuggest);
+companySearch.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (!companySuggest.classList.contains('open')) showSuggest();
+    if (!companySuggest.classList.contains('open') || !matches.length) return;
+    e.preventDefault();
+    setActive((activeMatch + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+  } else if (e.key === 'Enter') {
+    if (companySuggest.classList.contains('open') && activeMatch >= 0) { e.preventDefault(); pickCompany(matches[activeMatch]); }
+  } else if (e.key === 'Escape' && companySuggest.classList.contains('open')) {
+    e.preventDefault();                                                    // close the list, keep the typed text
+    closeSuggest();
+  }
+});
+companySuggest.addEventListener('mousedown', e => {
+  e.preventDefault();                                                      // keep the focus in the box until the pick
+  const li = e.target.closest('li[data-i]');
+  if (li) pickCompany(matches[+li.dataset.i]);
+});
+companySelect.addEventListener('change', () => { companySearch.value = ''; });   // picked from the list instead
+
 function destroyCharts(){
   activeCharts.forEach(c => c.destroy());
   activeCharts = [];
   dayStates = [];
+  dayData = [];
+  dragIdx = null;
 }
 
 function toSeriesData(candles){
@@ -371,8 +625,8 @@ function buildPreviousDayAnnotations(prev){
 
 function renderMacdLegend(idx){
   const st = dayStates[idx]; if (!st) return;
-  const last = st.visibleCandles[st.visibleCandles.length - 1] || {};
-  const tot = st.visibleCandles.reduce((a, c) => a + (c.volume || 0), 0);
+  const last = st.revealed[st.revealed.length - 1] || {};
+  const tot = st.revealed.reduce((a, c) => a + (c.volume || 0), 0);
   const vEl = document.getElementById(`volLegend${idx}`), mEl = document.getElementById(`macdLegend${idx}`);
   if (vEl) vEl.textContent = `day so far ${fmtVol(tot)} · last ${fmtVol(last.volume)}`;
   if (mEl && last.macd != null) {
@@ -385,21 +639,271 @@ function updateStepInfo(idx){
   const state = dayStates[idx];
   const infoEl = document.getElementById(`stepInfo${idx}`);
   if (!state || !infoEl) return;
-  infoEl.textContent = `${state.revealCount} / ${state.allCandles.length} candles`;
+  infoEl.textContent = `${state.revealCount} / ${state.allCandles.length} candles`
+    + (state.win ? ` · showing ${state.visibleCandles.length}` : '') + (state.y ? ' · height fixed' : '');
+}
+
+// Price axis of the candle chart; range = {min, max} fixes the height, null lets it fit the visible candles.
+function candleYAxis(range){
+  return { min: range ? range.min : undefined, max: range ? range.max : undefined, tooltip:{ enabled:true },
+           labels:{ minWidth:Y_WIDTH, maxWidth:Y_WIDTH, formatter:(v)=>v?.toFixed(2) } };
+}
+
+// The candles shown, as [first, last] indices of the revealed ones. win = {bars, back}: how many candles
+// are shown and how many revealed candles sit to the right of them (0 = it follows the newest candle).
+function windowRange(st){
+  const n = st.revealCount;
+  if (!st.win) return [0, n - 1];
+  const bars = Math.min(st.win.bars, n);
+  const end = Math.max(bars - 1, n - 1 - st.win.back);
+  return [end - bars + 1, end];
+}
+
+// Redraw the three panels of a day with its revealed candles, cut to the zoom window.
+function render(idx, animate = true){
+  const st = dayStates[idx];
+  if (!st) return;
+  st.revealed = st.allCandles.slice(0, st.revealCount);
+  const [s, e] = windowRange(st);
+  st.visibleCandles = st.revealed.slice(s, e + 1);
+  const drawn = st.chart.updateSeries([{ data: toSeriesData(st.visibleCandles) }], animate);
+  st.volChart.updateSeries([{ name: 'Volume', data: volumeData(st.visibleCandles) }], animate);
+  st.macdChart.updateSeries(macdSeries(st.visibleCandles), animate);
+  clearMeasure(idx);
+  renderMacdLegend(idx);
+  updateStepInfo(idx);
+  return drawn;                                                            // resolves once the candles are redrawn
 }
 
 function applyReveal(idx, count){
   const state = dayStates[idx];
   if (!state) return;
-  const total = state.allCandles.length;
-  const revealCount = Math.max(1, Math.min(count, total));
-  state.revealCount = revealCount;
-  state.visibleCandles = state.allCandles.slice(0, revealCount);
-  state.chart.updateSeries([{ data: toSeriesData(state.visibleCandles) }]);
-  state.volChart.updateSeries([{ name: 'Volume', data: volumeData(state.visibleCandles) }]);
-  state.macdChart.updateSeries(macdSeries(state.visibleCandles));
-  renderMacdLegend(idx);
+  state.revealCount = Math.max(1, Math.min(count, state.allCandles.length));
+  render(idx);
+}
+
+function resetZoom(idx){
+  const st = dayStates[idx];
+  if (!st) return;
+  st.win = null;
+  if (st.y){
+    st.y = null;
+    st.chart.updateOptions({ yaxis: candleYAxis(null) }, false, false, false);
+  }
+}
+
+// Where the mouse is on a chart, in the chart's own SVG pixels, and which part it is over:
+// 'plot' (the candles), 'price' (the price axis on the left) or 'time' (the time axis underneath).
+function chartPoint(chart, el, e){
+  const p = chartGeom(chart, el);
+  if (!p) return null;
+  const { r, plotLeft, plotRight, top, bottom } = p;
+  const sx = e.clientX - r.left, sy = e.clientY - r.top;
+  let zone = null;
+  if (sx >= 0 && sx <= r.width && sy >= 0 && sy <= r.height){
+    if (sy >= top && sy <= bottom) zone = sx < plotLeft ? 'price' : (sx <= plotRight ? 'plot' : null);
+    else if (sy > bottom && sx >= plotLeft && sx <= plotRight) zone = 'time';
+  }
+  return { ...p, sx, sy, zone };
+}
+// Where a chart's plot sits in its SVG and the time / price range it shows.
+function chartGeom(chart, el){
+  const svg = el.querySelector('.apexcharts-svg');
+  if (!svg || !chart.w) return null;
+  const r = svg.getBoundingClientRect(), g = chart.w.globals;
+  const pad = g.barPadForNumericAxis ? g.barPadForNumericAxis + 4 : 0;     // candle charts leave room for half a candle
+  return { r, plotLeft: g.translateX - pad, plotRight: g.translateX + g.gridWidth + pad,
+           top: g.translateY, bottom: g.translateY + g.gridHeight,
+           x0: g.translateX, w: g.gridWidth, h: g.gridHeight,
+           minX: g.minX, maxX: g.maxX, minY: g.minY, maxY: g.maxY };
+}
+const priceAt = (p, sy) => p.maxY - (sy - p.top) / p.h * (p.maxY - p.minY);
+const timeAt = (p, sx) => p.minX + (sx - p.x0) / p.w * (p.maxX - p.minX);
+const yOfPrice = (p, price) => p.top + (p.maxY - price) / (p.maxY - p.minY) * p.h;
+const xOfTime = (p, t) => p.x0 + (t - p.minX) / (p.maxX - p.minX) * p.w;
+
+function nearestCandle(cs, t){
+  let best = 0, bestGap = Infinity;
+  cs.forEach((c, i) => { const gap = Math.abs(new Date(c.x).getTime() - t); if (gap < bestGap){ bestGap = gap; best = i; } });
+  return best;
+}
+const fmtDur = (m) => m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60 ? ' ' + (m % 60) + 'm' : ''}`;
+
+// ---------- Drag on the candles: % from where the drag started to where it is now ----------
+function clearMeasure(idx){
+  const st = dayStates[idx];
+  if (st) st.measure = null;
+  if (dragIdx === idx) dragIdx = null;
+  const box = document.getElementById(`mBox${idx}`), lab = document.getElementById(`mLabel${idx}`);
+  if (box) box.style.display = 'none';
+  if (lab) lab.style.display = 'none';
+  for (const id of [`mFrom${idx}`, `mTo${idx}`]){ const dot = document.getElementById(id); if (dot) dot.style.display = 'none'; }
+  document.querySelectorAll(`#moves${idx} td.picked`).forEach(td => td.classList.remove('picked'));
+}
+
+function drawMeasure(idx){
+  const st = dayStates[idx], m = st && st.measure;
+  const stageEl = document.getElementById(`stage${idx}`);
+  if (!m || !stageEl) return;
+  const box = document.getElementById(`mBox${idx}`), lab = document.getElementById(`mLabel${idx}`);
+  const stage = stageEl.getBoundingClientRect();
+  const offX = m.r.left - stage.left, offY = m.r.top - stage.top;
+  const left = Math.min(m.x0, m.x1), right = Math.max(m.x0, m.x1);
+  const top = Math.min(m.y0, m.y1), bottom = Math.max(m.y0, m.y1);
+  const up = m.p1 >= m.p0, cls = up ? 'up' : 'down';
+
+  box.className = `measure-box ${cls}`;
+  Object.assign(box.style, { display:'block', left:`${offX + left}px`, top:`${offY + top}px`,
+                             width:`${right - left}px`, height:`${bottom - top}px` });
+
+  const pct = (m.p1 - m.p0) / m.p0 * 100, pts = m.p1 - m.p0;
+  const cs = st.visibleCandles, i0 = nearestCandle(cs, m.t0), i1 = nearestCandle(cs, m.t1);
+  const bars = Math.abs(i1 - i0);
+  const mins = cs.length ? Math.round(Math.abs(new Date(cs[i1].x) - new Date(cs[i0].x)) / 60000) : 0;
+  lab.className = `measure-label ${cls}`;
+  lab.innerHTML = m.calc || (`<b>${fmtPct(pct)}</b> (${pts >= 0 ? '+' : ''}${pts.toFixed(2)})`
+    + `<div>${m.p0.toFixed(2)} → ${m.p1.toFixed(2)}</div><div>${bars} bar${bars === 1 ? '' : 's'} · ${fmtDur(mins)}</div>`);
+  lab.style.display = 'block';
+
+  // above the box when the move is up, below it when down; kept inside the chart
+  const lw = lab.offsetWidth, lh = lab.offsetHeight;
+  let lx = offX + (left + right) / 2 - lw / 2;
+  let ly = up ? offY + top - lh - 6 : offY + bottom + 6;
+  lx = Math.max(2, Math.min(stage.width - lw - 2, lx));
+  ly = Math.max(2, Math.min(stage.height - lh - 2, ly));
+  lab.style.left = `${lx}px`;
+  lab.style.top = `${ly}px`;
+}
+
+function startMeasure(idx, e){
+  const st = dayStates[idx];
+  if (!st || e.button !== 0 || e.target.closest('.apexcharts-toolbar, .apexcharts-menu')) return;
+  const p = chartPoint(st.chart, st.chartEl, e);
+  clearMeasure(idx);
+  if (!p || p.zone !== 'plot') return;
+  e.preventDefault();
+  const price = priceAt(p, p.sy), t = timeAt(p, p.sx);
+  st.measure = { r:p.r, x0:p.sx, y0:p.sy, x1:p.sx, y1:p.sy, p0:price, p1:price, t0:t, t1:t, moved:false };
+  dragIdx = idx;
+}
+
+window.addEventListener('mousemove', (e) => {
+  if (dragIdx === null) return;
+  const st = dayStates[dragIdx], m = st && st.measure;
+  if (!m) { dragIdx = null; return; }
+  const p = chartPoint(st.chart, st.chartEl, e);
+  if (!p) return;
+  m.r = p.r;
+  m.x1 = Math.max(p.plotLeft, Math.min(p.plotRight, p.sx));
+  m.y1 = Math.max(p.top, Math.min(p.bottom, p.sy));
+  m.p1 = priceAt(p, m.y1);
+  m.t1 = timeAt(p, m.x1);
+  if (Math.abs(m.x1 - m.x0) > 3 || Math.abs(m.y1 - m.y0) > 3) m.moved = true;
+  if (m.moved) drawMeasure(dragIdx);
+});
+
+window.addEventListener('mouseup', () => {
+  if (dragIdx === null) return;
+  const idx = dragIdx, st = dayStates[idx];
+  dragIdx = null;
+  if (!st || !st.measure || !st.measure.moved) clearMeasure(idx);        // a click without a drag clears it
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') dayStates.forEach((_, i) => clearMeasure(i));
+});
+window.addEventListener('resize', () => dayStates.forEach((_, i) => clearMeasure(i)));   // the chart redraws at a new size
+
+// ---------- Mouse wheel on the axes: price axis = candle height, time axis = candle width ----------
+function scalePrice(idx, p, f){
+  const st = dayStates[idx];
+  const anchor = priceAt(p, Math.max(p.top, Math.min(p.bottom, p.sy)));      // the price under the mouse stays put
+  const min = anchor - (anchor - p.minY) * f, max = anchor + (p.maxY - anchor) * f;
+  if (!(max > min) || max - min < Math.abs(anchor) * 0.0005 || max - min > Math.abs(anchor)) return;
+  st.y = { min, max };
+  st.chart.updateOptions({ yaxis: candleYAxis(st.y) }, false, false, false);
   updateStepInfo(idx);
+  clearMeasure(idx);
+}
+
+function scaleTime(idx, p, f){
+  const st = dayStates[idx];
+  const n = st.revealCount;
+  const [s, e] = windowRange(st);
+  const shown = e - s + 1;
+  let bars = Math.round(shown * f);
+  if (bars === shown) bars += f > 1 ? 1 : -1;
+  bars = Math.max(Math.min(MIN_BARS, n), Math.min(n, bars));
+  if (bars === shown) return;
+  // keep the candle under the mouse at the same place on the axis
+  const frac = Math.max(0, Math.min(1, (p.sx - p.x0) / p.w));
+  const under = s + frac * (shown - 1);
+  const first = Math.max(0, Math.min(n - bars, Math.round(under - frac * (bars - 1))));
+  st.win = bars >= n ? null : { bars, back: n - bars - first };
+  render(idx, false);
+}
+
+// Batches the wheel events of one animation frame into a single redraw.
+function queueZoom(idx, kind, p, f){
+  const st = dayStates[idx];
+  if (st.pending && st.pending.kind === kind){ st.pending.f *= f; st.pending.p = p; }
+  else st.pending = { kind, p, f };
+  if (st.raf) return;
+  st.raf = requestAnimationFrame(() => {
+    st.raf = 0;
+    const q = st.pending;
+    st.pending = null;
+    if (!q || dayStates[idx] !== st) return;
+    (q.kind === 'price' ? scalePrice : scaleTime)(idx, q.p, q.f);
+  });
+}
+
+// chart/el: the panel under the mouse. The price axis only zooms on the candle chart; the time axis on any panel
+// that shows it.
+function onAxisWheel(idx, chart, el, e){
+  const st = dayStates[idx];
+  if (!st) return;
+  const p = chartPoint(chart, el, e);
+  if (!p || !(p.zone === 'time' || (p.zone === 'price' && chart === st.chart))) return;
+  e.preventDefault();                                                       // don't scroll the page
+  const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+  const f = Math.exp(Math.max(-300, Math.min(300, dy)) * 0.0015);          // scroll up = taller / wider candles
+  if (p.zone === 'price') queueZoom(idx, 'price', p, f);
+  else queueZoom(idx, 'time', p, f);
+}
+
+function onAxisDblClick(idx, chart, el, e){
+  const st = dayStates[idx];
+  if (!st) return;
+  const p = chartPoint(chart, el, e);
+  if (!p) return;
+  if (p.zone === 'price' && chart === st.chart && st.y){
+    st.y = null;
+    st.chart.updateOptions({ yaxis: candleYAxis(null) }, false, false, false);
+    clearMeasure(idx);
+    updateStepInfo(idx);
+  } else if (p.zone === 'time' && st.win){
+    st.win = null;
+    render(idx, false);
+  }
+}
+
+function axisCursor(chart, el, e, isCandles){
+  const p = chartPoint(chart, el, e);
+  const z = p && p.zone;
+  return z === 'time' ? 'ew-resize' : (isCandles && z === 'price') ? 'ns-resize' : (isCandles && z === 'plot') ? 'crosshair' : '';
+}
+
+function wireChartMouse(idx){
+  const st = dayStates[idx];
+  const stage = document.getElementById(`stage${idx}`), macdPane = document.getElementById(`macdPane${idx}`);
+  stage.addEventListener('mousedown', (e) => startMeasure(idx, e));
+  stage.addEventListener('wheel', (e) => onAxisWheel(idx, st.chart, st.chartEl, e), { passive:false });
+  stage.addEventListener('dblclick', (e) => onAxisDblClick(idx, st.chart, st.chartEl, e));
+  stage.addEventListener('mousemove', (e) => { if (dragIdx === null) stage.style.cursor = axisCursor(st.chart, st.chartEl, e, true); });
+  macdPane.addEventListener('wheel', (e) => onAxisWheel(idx, st.macdChart, st.macdEl, e), { passive:false });
+  macdPane.addEventListener('dblclick', (e) => onAxisDblClick(idx, st.macdChart, st.macdEl, e));
+  macdPane.addEventListener('mousemove', (e) => { macdPane.style.cursor = axisCursor(st.macdChart, st.macdEl, e, false); });
 }
 
 chartWrap.addEventListener('click', (e) => {
@@ -415,6 +919,7 @@ chartWrap.addEventListener('click', (e) => {
   } else if (action === 'next'){
     applyReveal(idx, state.revealCount + 1);
   } else if (action === 'reset'){
+    resetZoom(idx);
     applyReveal(idx, state.allCandles.length);
   }
 });
@@ -430,6 +935,177 @@ function pillClass(v){
   return v > 0 ? 'up' : 'down';
 }
 
+// The table above each chart: the day's open / high / low / close in % from four prices - the previous day's close, the
+// day's open, the previous day's candle close at the "Prev day candle" time and this day's candle close at the "Same day
+// candle" time. Green up, red down, grey 0 or no data. A click on a % shows on the chart how it is worked out (showCalc).
+//
+// dayMoveRows: the table's rows as { label, title, base, cells } - base the price the row is measured from, cells the four
+// prices it compares, each a point { price, i, what }: i the index of the day's candle it is on (null = the previous day's,
+// not on this chart), what the words for where it comes from. The same day's row takes its high and low from the candles
+// after its own candle only, starting at that candle's close - 0% when the price never went past that close again (the
+// whole day's high or low may have come before that time). Its open and close are the day's.
+const movePct = (to, from) => (!to || !from || to.price == null || !from.price) ? null : Math.round((to.price / from.price - 1) * 10000) / 100;
+
+function dayMoveRows(day, prev){
+  const cs = day.candles || [], n = cs.length;
+  const fmt = v => v != null ? v.toFixed(2) : '—';
+  const hhmm = i => IST_HHMM.format(new Date(cs[i].x));
+  const best = (from, key, wins) => {            // the first candle from index `from` on with the highest / lowest `key`
+    let b = null;
+    for (let i = from; i < n; i++) if (cs[i][key] != null && (b === null || wins(cs[i][key], cs[b][key]))) b = i;
+    return b;
+  };
+  const higher = (a, b) => a > b, lower = (a, b) => a < b;
+  const hi = best(0, 'h', higher), lo = best(0, 'l', lower);
+  const open = n && day.day_open != null ? { price: day.day_open, i: 0, what: `the day's open (${hhmm(0)} candle)` } : null;
+  const close = n && day.day_close != null ? { price: day.day_close, i: n - 1, what: `the day's close (${hhmm(n - 1)} candle)` } : null;
+  const whole = [open,
+    hi !== null ? { price: cs[hi].h, i: hi, what: `the day's high (${hhmm(hi)} candle)` } : null,
+    lo !== null ? { price: cs[lo].l, i: lo, what: `the day's low (${hhmm(lo)} candle)` } : null,
+    close];
+
+  const want = prevTimeInput.value, at = prevCandleAt(day.previous_day_closes, want);
+  const dWant = dayTimeInput.value, dAt = dayCandleAt(day, dWant), span = dayTimes(day);
+  const after = [open, null, null, close];
+  if (dAt){
+    const j = best(dAt.i + 1, 'h', higher), k = best(dAt.i + 1, 'l', lower);
+    after[1] = j !== null && cs[j].h > dAt.close
+      ? { price: cs[j].h, i: j, what: `the highest high after ${dAt.time} (${hhmm(j)} candle)` }
+      : { price: dAt.close, i: dAt.i, what: `the ${dAt.time} close itself - no later candle went higher` };
+    after[2] = k !== null && cs[k].l < dAt.close
+      ? { price: cs[k].l, i: k, what: `the lowest low after ${dAt.time} (${hhmm(k)} candle)` }
+      : { price: dAt.close, i: dAt.i, what: `the ${dAt.time} close itself - no later candle went lower` };
+  }
+  return [
+    { label: 'Prev close', title: `% from the previous day's close (${prev ? fmt(prev.close) : 'not available'})`,
+      base: prev && prev.close ? { price: prev.close, i: null, what: `the previous day's (${prev.date}) close` } : null,
+      cells: whole },
+    { label: 'Day open', title: `% from the day's open (${fmt(day.day_open)})`, base: open, cells: whole },
+    { label: `Prev ${at ? at.time : (want || '--:--')}`,
+      title: at ? `% from the close of the previous day's (${prev.date}) ${at.time} candle (${fmt(at.close)})`
+                  + (at.time !== want ? ` - the last candle at or before ${want}` : '')
+           : want ? `The previous day has no 5-minute candle at or before ${want}`
+                  : 'Pick a time in "Prev day candle" next to Show Chart',
+      base: at ? { price: at.close, i: null, what: `the previous day's (${prev.date}) ${at.time} candle close` } : null,
+      cells: whole },
+    { label: `Day ${dAt ? dAt.time : (dWant || '--:--')}`,
+      title: dAt ? `% from the close of this day's ${dAt.time} candle (${fmt(dAt.close)})`
+                   + (dAt.time !== dWant ? ` - the last candle at or before ${dWant}` : '')
+                   + ` - the high and low are from the candles after it only, starting at that close (0% = the price never`
+                   + ` went higher / lower again); the open and close are the day's`
+           : !dWant ? 'Pick a time in "Same day candle" next to Show Chart'
+           : !span.length ? 'This day has no 5-minute candles'
+           : dWant < span[0].time ? `This day's first 5-minute candle starts at ${span[0].time}, after ${dWant}`
+           : `This day's 5-minute candles stop at ${span[span.length - 1].time}, before ${dWant}`,
+      base: dAt ? { price: dAt.close, i: dAt.i, what: `the ${dAt.time} candle's close` } : null,
+      cells: after },
+  ];
+}
+
+const MOVE_COLS = ['Open', 'High', 'Low', 'Close'];
+function dayMovesTable(day, prev){
+  const body = dayMoveRows(day, prev).map((row, r) => `<tr><th class="row" title="${escapeHtml(row.title)}">${row.label}</th>`
+    + row.cells.map((cell, k) => {
+        const p = movePct(cell, row.base);
+        return p === null ? `<td class="flat">${fmtPct(p)}</td>`
+          : `<td class="${pillClass(p)}" data-r="${r}" data-k="${k}" title="${MOVE_COLS[k]} vs ${row.label}: click to see on the chart how it is worked out">${fmtPct(p)}</td>`;
+      }).join('') + '</tr>').join('');
+  return `<table class="day-moves" aria-label="The day's open, high, low and close in % from the previous day's close, the day's open and the previous and same day's candle close at chosen times">
+      <tr><th></th>${MOVE_COLS.map(c => `<th>${c}</th>`).join('')}</tr>${body}
+    </table>`;
+}
+
+// A click on a % in the table: the two prices it compares marked on the chart, with the drag-to-measure box between them
+// and the sum in its label. The candles it needs are put on show and the price axis widened when a price is outside it
+// (the previous day's close can be); a click on the chart, Escape or a second click on the same % hides it.
+async function showCalc(idx, r, k){
+  const st = dayStates[idx], day = dayData[idx];
+  if (!st || !day) return;
+  const row = dayMoveRows(day, day.previous_day)[r], from = row && row.base, to = row && row.cells[k];
+  const pct = movePct(to, from);
+  if (pct === null) return;
+  clearMeasure(idx);
+  const [s, e] = windowRange(st);
+  if ([from.i, to.i].some(i => i !== null && (i >= st.revealCount || i < s || i > e))){
+    st.win = null;
+    st.revealCount = st.allCandles.length;
+    await render(idx, false);
+  }
+  let g = chartGeom(st.chart, st.chartEl);
+  if (!g) return;
+  const lo = Math.min(from.price, to.price, g.minY), hi = Math.max(from.price, to.price, g.maxY);
+  if (lo < g.minY || hi > g.maxY){
+    const pad = (hi - lo) * 0.04;
+    st.y = { min: lo - pad, max: hi + pad };
+    await st.chart.updateOptions({ yaxis: candleYAxis(st.y) }, false, false, false);
+    updateStepInfo(idx);
+    g = chartGeom(st.chart, st.chartEl);
+    if (!g) return;
+  }
+  const tOf = i => new Date(st.allCandles[i].x).getTime(), f2 = v => v.toFixed(2);
+  const x0 = from.i === null ? g.plotLeft : xOfTime(g, tOf(from.i)), x1 = xOfTime(g, tOf(to.i));
+  const y0 = yOfPrice(g, from.price), y1 = yOfPrice(g, to.price), diff = to.price - from.price;
+  st.measure = {
+    r: g.r, x0, y0, x1, y1, p0: from.price, p1: to.price, t0: from.i === null ? g.minX : tOf(from.i), t1: tOf(to.i), moved: true,
+    calc: `<b>${MOVE_COLS[k]} vs ${row.label}: ${fmtPct(pct)}</b> (${diff >= 0 ? '+' : ''}${f2(diff)})`
+      + `<div>(${f2(to.price)} − ${f2(from.price)}) ÷ ${f2(from.price)} × 100 = ${fmtPct(pct)}</div>`
+      + `<div>From: ${from.what} = ${f2(from.price)}${from.i === null ? ' (not on this chart: drawn at its left edge)' : ''}</div>`
+      + `<div>To: ${to.what} = ${f2(to.price)}</div>`,
+  };
+  drawMeasure(idx);
+  const stage = document.getElementById(`stage${idx}`).getBoundingClientRect();
+  const offX = g.r.left - stage.left, offY = g.r.top - stage.top;
+  for (const [id, x, y, cls] of [[`mFrom${idx}`, x0, y0, ''], [`mTo${idx}`, x1, y1, diff >= 0 ? 'up' : 'down']]){
+    const dot = document.getElementById(id);
+    dot.className = `measure-dot ${cls}`;
+    Object.assign(dot.style, { display:'block', left:`${offX + x}px`, top:`${offY + y}px` });
+  }
+  document.querySelector(`#moves${idx} td[data-r="${r}"][data-k="${k}"]`)?.classList.add('picked');
+}
+
+chartWrap.addEventListener('click', (e) => {
+  const td = e.target.closest('.day-moves td[data-r]');
+  const host = td && td.closest('[data-moves]');
+  if (!host) return;
+  const idx = Number(host.dataset.moves);
+  if (td.classList.contains('picked')) clearMeasure(idx);                  // a second click hides it
+  else showCalc(idx, Number(td.dataset.r), Number(td.dataset.k));
+});
+
+// The day's candles as [{time: "HH:MM" (IST start), close, i: its index in day.candles}], oldest first, skipping candles
+// without a close; worked out once per day.  IST like the previous day's times from the server, whatever the browser's
+// own time zone.
+const IST_HHMM = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Kolkata' });
+function dayTimes(day){
+  if (!day._times) day._times = (day.candles || []).map((c, i) => ({ time: IST_HHMM.format(new Date(c.x)), close: c.c, i }))
+                                                     .filter(t => t.close != null);
+  return day._times;
+}
+
+// The same day's 5-min candle at hh:mm (its start time), or the last one before it - only when the day's candles reach
+// that time (a day still trading, or whose data stops early, has no candle at a later time); null otherwise.
+function dayCandleAt(day, hhmm){
+  const ts = dayTimes(day);
+  if (!hhmm || !ts.length || hhmm < ts[0].time || hhmm > ts[ts.length - 1].time) return null;
+  let hit = null;
+  for (const t of ts) { if (t.time <= hhmm) hit = t; else break; }
+  return hit;
+}
+
+// The previous day's 5-min candle at hh:mm (its start time), or the last one before it; null without a time or candle.
+function prevCandleAt(closes, hhmm){
+  if (!hhmm || !closes || !closes.length) return null;
+  let hit = null;
+  for (const [t, close] of closes) { if (t <= hhmm) hit = { time: t, close }; else break; }
+  return hit;
+}
+
+// Redraw every day's table (the chosen time changed); the charts stay as they are.
+function refreshDayMoves(){
+  dayStates.forEach((st, i) => { if (st && st.measure && st.measure.calc) clearMeasure(i); });   // its numbers may change
+  dayData.forEach((d, i) => { const el = document.getElementById(`moves${i}`); if (el) el.innerHTML = dayMovesTable(d, d.previous_day); });
+}
+
 function weekdayName(n){
   const map = {2:'Monday',3:'Tuesday',4:'Wednesday',5:'Thursday',6:'Friday',1:'Sunday',7:'Saturday'};
   return map[n] || '';
@@ -438,15 +1114,18 @@ function weekdayName(n){
 async function loadChart(){
   const companyId = companySelect.value;
   if (!companyId){
+    setDownload(null);
     chartWrap.innerHTML = '<div class="state-msg">Please select a company first.</div>';
     return;
   }
+  const query = { company: companyId, weekday: weekdaySelect.value };
+  if (shown && (shown.company !== query.company || shown.weekday !== query.weekday)) setDownload(null);
 
   chartWrap.innerHTML = '<div class="state-msg">Loading candles…</div>';
 
   const params = new URLSearchParams({
-    company: companyId,
-    weekday: weekdaySelect.value,
+    company: query.company,
+    weekday: query.weekday,
     page: currentPage,
     page_size: pageSizeSelect.value,
   });
@@ -456,11 +1135,13 @@ async function loadChart(){
     res = await fetch(`${DATA_URL}?${params.toString()}`);
     data = await res.json();
   } catch (e){
+    setDownload(null);
     chartWrap.innerHTML = '<div class="state-msg">Could not load chart data. Please try again.</div>';
     return;
   }
 
   if (!res.ok){
+    setDownload(null);
     chartWrap.innerHTML = `<div class="state-msg">${data.error || 'Something went wrong.'}</div>`;
     return;
   }
@@ -468,6 +1149,7 @@ async function loadChart(){
   destroyCharts();
 
   if (!data.days.length){
+    setDownload(null);
     chartWrap.innerHTML = '<div class="state-msg">No data found for this selection.</div>';
     return;
   }
@@ -475,6 +1157,8 @@ async function loadChart(){
   chartWrap.innerHTML = '';
 
   dayStates = [];
+  dayData = data.days;
+  setDownload(query, data);
 
   data.days.forEach((day, idx) => {
     const card = document.createElement('div');
@@ -494,14 +1178,23 @@ async function loadChart(){
     ` : '';
 
     card.innerHTML = `
-      <div class="day-head">
+      <div class="day-head has-moves">
         <div class="date">${day.date}<span class="wd">${weekdayName(day.weekday)}</span></div>
-        <div class="pct-pill ${pillClass(pct)}">${fmtPct(pct)}</div>
+        <div class="head-right">
+          <div id="moves${idx}" data-moves="${idx}">${dayMovesTable(day, prev)}</div>
+          <div class="pct-pill ${pillClass(pct)}">${fmtPct(pct)}</div>
+        </div>
       </div>
       ${legendHtml}
-      <div class="day-chart" id="dayChart${idx}"></div>
+      <div class="chart-stage" id="stage${idx}">
+        <div class="day-chart" id="dayChart${idx}"></div>
+        <div class="measure-box" id="mBox${idx}"></div>
+        <div class="measure-label" id="mLabel${idx}"></div>
+        <div class="measure-dot" id="mFrom${idx}"></div>
+        <div class="measure-dot" id="mTo${idx}"></div>
+      </div>
       <div class="sub-pane"><div class="sub-title">Volume <span id="volLegend${idx}"></span></div><div id="volChart${idx}"></div></div>
-      <div class="sub-pane"><div class="sub-title">MACD (12, 26, 9)
+      <div class="sub-pane time-pane" id="macdPane${idx}"><div class="sub-title">MACD (12, 26, 9)
         <span><i style="background:${MACD_LINE}"></i>MACD</span><span><i style="background:${SIGNAL_LINE}"></i>Signal</span>
         <span><i style="background:${UP}"></i>/<i style="background:${DOWN}"></i>Histogram</span><span id="macdLegend${idx}"></span></div>
         <div id="macdChart${idx}"></div></div>
@@ -509,6 +1202,7 @@ async function loadChart(){
         <button class="ctrl-btn primary" data-idx="${idx}" data-action="start">Start</button>
         <button class="ctrl-btn" data-idx="${idx}" data-action="next">Next</button>
         <button class="ctrl-btn" data-idx="${idx}" data-action="reset">Reset Zoom</button>
+        <span class="chart-hint">Drag on the chart to measure · click a % in the table above to see how it is worked out · scroll on the price axis for height, on the time axis for width · double-click an axis to reset it</span>
         <span class="step-info" id="stepInfo${idx}"></span>
       </div>
     `;
@@ -523,12 +1217,16 @@ async function loadChart(){
         id:`candles${idx}`, group,
         type:'candlestick',
         height:340,
-        toolbar:{ show:true, tools:{ zoom:true, pan:true, reset:true } },
+        // dragging measures (see startMeasure) and the axes zoom on the mouse wheel, so ApexCharts' own
+        // drag-to-zoom, pan and zoom buttons are off; the toolbar keeps only the download menu
+        toolbar:{ show:true, tools:{ download:true, selection:false, zoom:false, zoomin:false, zoomout:false, pan:false, reset:false } },
+        zoom:{ enabled:false },
+        selection:{ enabled:false },
         fontFamily:'JetBrains Mono, monospace',
       },
       series:[{ data: toSeriesData(allCandles) }],
       xaxis:{ type:'datetime', labels:{ datetimeUTC:false } },
-      yaxis:{ tooltip:{ enabled:true }, labels:{ minWidth:Y_WIDTH, maxWidth:Y_WIDTH, formatter:(v)=>v?.toFixed(2) } },
+      yaxis: candleYAxis(null),
       annotations,
       plotOptions:{
         candlestick:{
@@ -591,10 +1289,17 @@ async function loadChart(){
     activeCharts.push(chart, volChart, macdChart);
     dayStates[idx] = {
       chart, volChart, macdChart,
+      chartEl: document.getElementById(`dayChart${idx}`),
+      macdEl: document.getElementById(`macdChart${idx}`),
       allCandles,
+      revealed: allCandles,
       visibleCandles: allCandles,
       revealCount: allCandles.length,
+      win: null,          // time-axis zoom window (see windowRange)
+      y: null,            // price-axis range set by the mouse wheel; null = fit the candles
+      measure: null,
     };
+    wireChartMouse(idx);
     updateStepInfo(idx);
     renderMacdLegend(idx);
   });

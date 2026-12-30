@@ -19,6 +19,7 @@ from datetime import time
 
 import numpy as np
 
+from . import config
 from . import indicators as ind
 from .analysts import _clamp, _signal, _vote, _word, report
 
@@ -247,7 +248,7 @@ def candles(b, now=None):
     for a in p.get("active") or []:
         sign = 1 if a["direction"] == "Bullish" else -1 if a["direction"] == "Bearish" else 0
         if a["reliable"]:
-            score += 25 * sign
+            score += config.RELIABLE_PATTERN_POINTS * sign
             items += 1
             evidence.append(f"Reliable pattern now: {a['pattern']} ({a['direction']}) - won {a['win_pct']:.1f}% of {a['samples']} "
                             "times on this stock.")

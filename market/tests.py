@@ -963,3 +963,158 @@ class AngelLiveTests(TestCase):
             r = self.api("candles", code="INFY.NS")
         self.assertEqual(r.status_code, 502)
         self.assertIn("No Angel One account", r.json()["error"])
+
+
+class ChartPrevDayClosesTests(TestCase):
+    """/chart/data/: every day carries the previous trading day's 5-minute closes (IST times) for the chart page's
+    'Prev HH:MM' row."""
+
+    def setUp(self):
+        from .models import DailyData, FiveMinuteData
+        ist = ZoneInfo("Asia/Kolkata")
+        self.co = Company.objects.create(name="Acme", code="ACME.NS", exchange="NSE")
+        DailyData.objects.create(company=self.co, date=date(2026, 2, 27), open=90, high=95, low=89, close=94)   # no 5-min candles
+        for day in (datetime(2026, 3, 2, 9, 15, tzinfo=ist), datetime(2026, 3, 3, 9, 15, tzinfo=ist)):
+            FiveMinuteData.objects.bulk_create([
+                FiveMinuteData(company=self.co, timestamp=day + timedelta(minutes=5 * k), weekday=day.isoweekday() % 7 + 1,
+                               open=100 + k, high=101 + k, low=99 + k, close=100.5 + k) for k in range(75)])
+            DailyData.objects.create(company=self.co, date=day.date(), open=100, high=175, low=99, close=174.5)
+
+    def test_each_day_has_the_previous_days_closes_in_ist(self):
+        days = self.client.get(reverse("market:chart_data"), {"company": self.co.id, "page_size": 5}).json()["days"]
+        self.assertEqual([d["date"] for d in days], ["2026-03-03", "2026-03-02"])
+        self.assertEqual(days[0]["previous_day"]["date"], "2026-03-02")
+        closes = days[0]["previous_day_closes"]
+        self.assertEqual(len(closes), 75)
+        self.assertEqual(closes[0], ["09:15", 100.5])
+        self.assertEqual(closes[3], ["09:30", 103.5])
+        self.assertEqual(closes[-1], ["15:25", 174.5])
+
+    def test_a_previous_day_without_5_minute_candles_gives_no_closes(self):
+        days = self.client.get(reverse("market:chart_data"), {"company": self.co.id, "page_size": 5}).json()["days"]
+        self.assertEqual(days[1]["previous_day"]["date"], "2026-02-27")            # from DailyData
+        self.assertEqual(days[1]["previous_day_closes"], [])
+
+    def test_the_page_has_the_time_box(self):
+        self.assertContains(self.client.get(reverse("market:chart_view")), 'id="prevTimeInput"')
+
+
+class ChartExportTests(ChartPrevDayClosesTests):
+    """/chart/export/ (the chart page's Download Excel): every day's table as an .xlsx file, the same prices as /chart/data/."""
+
+    def export(self, **q):
+        return self.client.get(reverse("market:chart_export"), {"company": self.co.id, **q})
+
+    def sheet(self, resp):
+        import openpyxl
+        from io import BytesIO
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        ws = openpyxl.load_workbook(BytesIO(resp.content))["Day moves"]
+        heads = [c.value for c in ws[5]]
+        rows = [{h: c.value for h, c in zip(heads, r)} for r in ws.iter_rows(min_row=6)]
+        return ws, heads, rows
+
+    def test_every_day_with_its_prices_and_formulas(self):
+        resp = self.export(time="09:30")
+        self.assertIn('filename="ACME_day_moves_prev0930_2026-03-03.xlsx"', resp["Content-Disposition"])
+        ws, heads, rows = self.sheet(resp)
+        self.assertEqual(heads, ["Date", "Weekday"] + ["Open", "High", "Low", "Close"] * 3 + [
+            "Prev day", "Prev close", "Prev 09:30 close", "Prev candle", "Day open", "Day high", "Day low", "Day close"])
+        self.assertEqual([ws.cell(row=4, column=c).value for c in (3, 7, 11, 15)], [
+            "From the previous day's close", "From the day's open", "From the previous day's 09:30 candle close", "Prices (Rs)"])
+        new, old = rows
+        self.assertEqual((new["Date"].date(), new["Weekday"], old["Date"].date(), old["Weekday"]),
+                         (date(2026, 3, 3), "Tuesday", date(2026, 3, 2), "Monday"))
+        self.assertEqual([ws.cell(row=6, column=c).value for c in range(15, 23)],
+                         [datetime(2026, 3, 2), 174.5, 103.5, "09:30", 100, 175, 99, 174.5])
+        self.assertEqual([ws.cell(row=7, column=c).value for c in range(15, 23)],
+                         [datetime(2026, 2, 27), 94, None, None, 100, 175, 99, 174.5])   # 27 Feb: no 5-minute candles
+        self.assertEqual(ws["C6"].value, '=IF(OR(P6=0,S6=""),"",S6/P6-1)')       # Open from the previous close
+        self.assertEqual(ws["H6"].value, '=IF(OR(S6=0,T6=""),"",T6/S6-1)')       # High from the day's open
+        self.assertEqual(ws["N6"].value, '=IF(OR(Q6=0,V6=""),"",V6/Q6-1)')       # Close from the previous 09:30 close
+        self.assertEqual(ws["C6"].number_format, "+0.00%;-0.00%;0.00%")
+
+    def test_a_time_between_candles_uses_the_one_before(self):
+        _, _, rows = self.sheet(self.export(time="09:32"))
+        self.assertEqual((rows[0]["Prev candle"], rows[0]["Prev 09:32 close"]), ("09:30", 103.5))
+
+    def test_no_time_leaves_out_the_third_group(self):
+        _, heads, _ = self.sheet(self.export(time=""))
+        self.assertEqual(len(heads), 2 + 8 + 6)
+        self.assertNotIn("Prev candle", heads)
+        self.assertNotIn("Day candle", heads)
+
+    def test_the_same_day_candle_time(self):
+        ws, heads, rows = self.sheet(self.export(day_time="10:02"))                 # no "Prev day candle" time
+        self.assertEqual(ws.cell(row=4, column=11).value, "From the same day's 10:02 candle close")
+        self.assertEqual(heads[10:14], ["Open", "High", "Low", "Close"])
+        self.assertEqual(heads[14:], ["Prev day", "Prev close", "Day 10:02 close", "Day candle", "High after 10:02",
+                                      "Low after 10:02", "Day open", "Day high", "Day low", "Day close"])
+        self.assertEqual([(r["Day candle"], r["Day 10:02 close"]) for r in rows], [("10:00", 109.5)] * 2)   # 09:15 + 9 candles
+        # the high and low after the 10:00 candle: the later candles' only (10:05's low 109 is under the 10:00 close),
+        # not the whole day's low 99 from 09:15
+        self.assertEqual([(r["High after 10:02"], r["Low after 10:02"], r["Day low"]) for r in rows], [(175, 109, 99)] * 2)
+        self.assertEqual(ws["K6"].value, '=IF(OR(Q6=0,U6=""),"",U6/Q6-1)')        # Open from the day's 10:00 close
+        self.assertEqual(ws["L6"].value, '=IF(OR(Q6=0,S6=""),"",S6/Q6-1)')        # High: the high after 10:00
+        self.assertEqual(ws["M6"].value, '=IF(OR(Q6=0,T6=""),"",T6/Q6-1)')        # Low: the low after 10:00
+        self.assertEqual(ws["N6"].value, '=IF(OR(Q6=0,X6=""),"",X6/Q6-1)')        # Close: the day's close
+
+    def test_the_low_after_the_same_day_candle_is_its_close_when_it_never_went_lower(self):
+        from django.db.models import F
+
+        from .models import FiveMinuteData
+        ten = datetime(2026, 3, 3, 10, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+        FiveMinuteData.objects.filter(company=self.co, timestamp__gt=ten).update(low=F("open"))   # 10:05 on: low = open >= 110
+        _, _, rows = self.sheet(self.export(day_time="10:00"))
+        self.assertEqual((rows[0]["Day 10:00 close"], rows[0]["Low after 10:00"], rows[0]["Day low"]), (109.5, 109.5, 99))
+        self.assertEqual(rows[1]["Low after 10:00"], 109)                          # 2 Mar is unchanged
+
+    def test_both_times(self):
+        resp = self.export(time="09:30", day_time="10:00")
+        self.assertIn('filename="ACME_day_moves_prev0930_day1000_2026-03-03.xlsx"', resp["Content-Disposition"])
+        ws, heads, rows = self.sheet(resp)
+        self.assertEqual(len(heads), 2 + 16 + 12)
+        self.assertEqual([ws.cell(row=4, column=c).value for c in (3, 7, 11, 15, 19)], [
+            "From the previous day's close", "From the day's open", "From the previous day's 09:30 candle close",
+            "From the same day's 10:00 candle close", "Prices (Rs)"])
+        self.assertEqual((rows[0]["Prev candle"], rows[0]["Prev 09:30 close"], rows[0]["Day candle"], rows[0]["Day 10:00 close"]),
+                         ("09:30", 103.5, "10:00", 109.5))
+
+    def test_a_same_day_time_outside_the_days_candles_is_blank(self):
+        for t in ("09:10", "15:30"):                                               # candles run 09:15 to 15:25
+            _, heads, rows = self.sheet(self.export(day_time=t))
+            self.assertEqual({(r["Day candle"], r[f"Day {t} close"], r[f"High after {t}"], r[f"Low after {t}"]) for r in rows},
+                             {(None, None, None, None)}, t)
+        _, _, rows = self.sheet(self.export(day_time="15:25"))                    # the last candle: nothing after it
+        self.assertEqual((rows[0]["Day 15:25 close"], rows[0]["High after 15:25"], rows[0]["Low after 15:25"]), (174.5,) * 3)
+
+    def test_the_weekday_filter_is_kept(self):
+        resp = self.export(weekday="2")
+        self.assertIn("ACME_day_moves_Monday_2026-03-02.xlsx", resp["Content-Disposition"])
+        _, _, rows = self.sheet(resp)
+        self.assertEqual([r["Weekday"] for r in rows], ["Monday"])
+
+    def test_the_same_prices_as_the_chart_data(self):
+        days = self.client.get(reverse("market:chart_data"), {"company": self.co.id, "page_size": 50}).json()["days"]
+        _, _, rows = self.sheet(self.export(time="10:00", day_time="11:12"))
+        ist = ZoneInfo("Asia/Kolkata")
+        for d, r in zip(days, rows, strict=True):
+            own = [(datetime.fromisoformat(c["x"]).astimezone(ist).strftime("%H:%M"), c["c"]) for c in d["candles"]]
+            self.assertEqual((r["Day candle"], r["Day 11:12 close"]), [x for x in own if x[0] <= "11:12"][-1])
+            later = [c for c in d["candles"] if datetime.fromisoformat(c["x"]).astimezone(ist).strftime("%H:%M") > "11:10"]
+            self.assertEqual((r["High after 11:12"], r["Low after 11:12"]),
+                             (max([r["Day 11:12 close"]] + [c["h"] for c in later]), min([r["Day 11:12 close"]] + [c["l"] for c in later])))
+            prev_10 = [c for t, c in d["previous_day_closes"] if t <= "10:00"]
+            self.assertEqual(r["Date"].date().isoformat(), d["date"])
+            self.assertEqual((r["Day open"], r["Day high"], r["Day low"], r["Day close"]),
+                             (d["day_open"], max(c["h"] for c in d["candles"]), min(c["l"] for c in d["candles"]), d["day_close"]))
+            self.assertEqual(r["Prev close"], d["previous_day"]["close"])
+            self.assertEqual(r["Prev 10:00 close"], prev_10[-1] if prev_10 else None)
+
+    def test_errors(self):
+        self.assertEqual(self.export(company="x").status_code, 400)
+        self.assertEqual(self.export(weekday="6").status_code, 404)                 # no Friday candles
+
+    def test_the_page_has_the_button(self):
+        self.assertContains(self.client.get(reverse("market:chart_view")), 'id="downloadBtn"')

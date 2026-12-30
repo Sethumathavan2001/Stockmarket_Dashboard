@@ -113,7 +113,10 @@ ANALYSTS = ["technical", "price_action", "volume", "options", "market", "news", 
 MARKET_WIDE = {"macro", "global"}               # the same report for every stock and index
 REGIMES = ["TRENDING_UP", "TRENDING_DOWN", "RANGE_BOUND", "HIGH_VOLATILITY", "LOW_VOLATILITY_CHOP"]
 # market-wide reports count half; a stock's own Claude Orders record didn't predict its next result in the replay
-DEFAULT_WEIGHT = {"macro": 0.5, "global": 0.5, "record": 0.25, "live": 0.5, "board": 0.75}
+# ml and candles: on sessions they had not seen (2026), "edge" forecasts and "Reliable" patterns were right about half
+# the time and gained less than the cost of a trade
+DEFAULT_WEIGHT = {"macro": 0.5, "global": 0.5, "record": 0.25, "live": 0.5, "board": 0.75, "ml": 0.25, "candles": 0.25}
+RELIABLE_PATTERN_POINTS = 10                    # what a "Reliable" pattern active now adds to the Candle Predictor's score
 
 
 def registry():
