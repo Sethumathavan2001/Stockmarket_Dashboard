@@ -194,6 +194,7 @@
         <input type="number" id="lev" min="1" max="5" step="0.5" value="5" style="width:90px"></div>
       <div class="wallets" id="wallets"></div>
       {% if not chat and not agents %}<button class="btn refresh" id="refreshBtn" type="button" title="Re-run {% if v2 %}the 2.0 signal board{% else %}the signal board{% endif %} on current data (takes a minute or two)">↻ Refresh orders</button>{% endif %}
+      {% if agents %}<button class="btn ghost" id="soundBtn" type="button" aria-pressed="true" title="Beep when the agents publish a new list of stock orders (checked every minute, also while this tab is in the background). Click once after opening the page so the browser allows the sound.">Beep: on</button>{% endif %}
       <button class="btn ghost" id="ratioBtn" type="button" aria-pressed="false" title="Reverse every order: SELL becomes BUY, BUY becomes SELL, and stop loss and target swap. Press again to undo.">Ratio</button>
       <button class="btn ghost" id="connectBtn" type="button" title="Check each account's connection and public IP, then log in to Angel One again">Connect IP</button>
       <button class="btn ghost" id="totpBtn" type="button" title="Show Vivek's and Sethu's current Angel One 6-digit TOTP codes (click a code to copy it)">6-digit code</button>
@@ -811,7 +812,59 @@ async function refreshQuotes() {
   render();
 }
 async function refreshState() {
-  try { const r = await fetch(URLS.state); ST = await r.json(); render(); } catch (e) {}
+  try { const r = await fetch(URLS.state); ST = await r.json(); render(); newListAlert(); } catch (e) {}
+}
+
+/* Claude Agent Orders: beep when the agents publish a new list of stock orders. A run that orders nothing keeps the old
+   list (same "generated" time), so it does not beep. Browsers only allow sound after the page has been clicked once. */
+const SOUND = { ctx: null, on: true, last: ST.generated || null };
+try { SOUND.on = localStorage.getItem('claudeAgents:sound') !== 'off'; } catch (e) {}
+function audioCtx() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!SOUND.ctx) SOUND.ctx = new AC();
+  if (SOUND.ctx.state === 'suspended') SOUND.ctx.resume().catch(() => {});
+  return SOUND.ctx;
+}
+async function beep() {
+  const ctx = audioCtx();
+  if (!ctx) return false;
+  if (ctx.state !== 'running') await Promise.race([ctx.resume().catch(() => {}), new Promise((ok) => setTimeout(ok, 500))]);
+  if (ctx.state !== 'running') return false;
+  const t0 = ctx.currentTime + 0.05;
+  [[0, 880], [0.3, 880], [0.6, 1175]].forEach(([d, hz]) => {    // three short tones, the last one higher
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = 'sine'; o.frequency.value = hz;
+    g.gain.setValueAtTime(0.0001, t0 + d);
+    g.gain.exponentialRampToValueAtTime(0.35, t0 + d + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.25);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t0 + d); o.stop(t0 + d + 0.27);
+  });
+  return true;
+}
+function newListAlert() {
+  if (!IS_AGENTS || !ST.generated || (SOUND.last && new Date(ST.generated) <= new Date(SOUND.last))) return;   // only a newer list
+  SOUND.last = ST.generated;
+  if (!ST.is_today || !ST.orders.length) return;
+  toast(`New agent orders (${hm(ST.generated)}): ${ST.orders.map((o) => `${o.side} ${o.code.replace('.NS', '')}`).join(', ')}`, 'success');
+  if (SOUND.on) beep().then((ok) => { if (!ok) toast('The browser blocked the beep. Click anywhere on this page once and it will beep for the next list.', 'error'); });
+}
+if (IS_AGENTS) {
+  ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (SOUND.on) audioCtx(); }, true));
+  const paintSound = () => {
+    const b = $('soundBtn'); if (!b) return;
+    b.textContent = SOUND.on ? 'Beep: on' : 'Beep: off';
+    b.classList.toggle('on', SOUND.on);
+    b.setAttribute('aria-pressed', String(SOUND.on));
+  };
+  paintSound();
+  if ($('soundBtn')) $('soundBtn').addEventListener('click', () => {
+    SOUND.on = !SOUND.on;
+    try { localStorage.setItem('claudeAgents:sound', SOUND.on ? 'on' : 'off'); } catch (e) {}
+    paintSound();
+    if (SOUND.on) beep();                                       // a test beep, and the click lets the browser play sound
+  });
 }
 
 /* ---------------- edits ---------------- */
@@ -1053,7 +1106,10 @@ render();
 refreshQuotes();
 loadWallets();
 setInterval(() => { if (!document.hidden) refreshQuotes(); }, 15000);
-setInterval(() => { if (!document.hidden) { refreshState(); loadWallets(); } }, 60000);
+setInterval(() => {
+  if (!document.hidden) { refreshState(); loadWallets(); }
+  else if (IS_AGENTS) refreshState();                          // a background tab still checks for a new list, to beep
+}, 60000);
 })();
 </script>
 </body>
