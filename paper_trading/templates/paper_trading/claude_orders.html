@@ -194,7 +194,7 @@
         <input type="number" id="lev" min="1" max="5" step="0.5" value="5" style="width:90px"></div>
       <div class="wallets" id="wallets"></div>
       {% if not chat and not agents %}<button class="btn refresh" id="refreshBtn" type="button" title="Re-run {% if v2 %}the 2.0 signal board{% else %}the signal board{% endif %} on current data (takes a minute or two)">↻ Refresh orders</button>{% endif %}
-      {% if agents %}<button class="btn ghost" id="soundBtn" type="button" aria-pressed="true" title="Beep when the agents publish a new list of stock orders (checked every minute, also while this tab is in the background). Click once after opening the page so the browser allows the sound.">Beep: on</button>{% endif %}
+      {% if agents %}<button class="btn ghost" id="soundBtn" type="button" aria-pressed="true" title="Beep for 1 minute when the agents publish a new list of stock orders (checked every minute, also while this tab is in the background). Click once after opening the page so the browser allows the sound. While it beeps, this button or Esc stops it.">Beep: on</button>{% endif %}
       <button class="btn ghost" id="ratioBtn" type="button" aria-pressed="false" title="Reverse every order: SELL becomes BUY, BUY becomes SELL, and stop loss and target swap. Press again to undo.">Ratio</button>
       <button class="btn ghost" id="connectBtn" type="button" title="Check each account's connection and public IP, then log in to Angel One again">Connect IP</button>
       <button class="btn ghost" id="totpBtn" type="button" title="Show Vivek's and Sethu's current Angel One 6-digit TOTP codes (click a code to copy it)">6-digit code</button>
@@ -815,9 +815,11 @@ async function refreshState() {
   try { const r = await fetch(URLS.state); ST = await r.json(); render(); newListAlert(); } catch (e) {}
 }
 
-/* Claude Agent Orders: beep when the agents publish a new list of stock orders. A run that orders nothing keeps the old
-   list (same "generated" time), so it does not beep. Browsers only allow sound after the page has been clicked once. */
-const SOUND = { ctx: null, on: true, last: ST.generated || null };
+/* Claude Agent Orders: ring for 1 minute when the agents publish a new list of stock orders. A run that orders nothing
+   keeps the old list (same "generated" time), so it does not ring. Browsers only allow sound after the page has been
+   clicked once. While it rings, the Beep button reads "Stop beep"; that button or the Esc key stops it. */
+const RING_SECONDS = 60;
+const SOUND = { ctx: null, on: true, last: ST.generated || null, ring: null };
 try { SOUND.on = localStorage.getItem('claudeAgents:sound') !== 'off'; } catch (e) {}
 function audioCtx() {
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -826,21 +828,39 @@ function audioCtx() {
   if (SOUND.ctx.state === 'suspended') SOUND.ctx.resume().catch(() => {});
   return SOUND.ctx;
 }
-async function beep() {
+function paintSound() {
+  const b = $('soundBtn'); if (!b) return;
+  b.textContent = SOUND.ring ? 'Stop beep' : SOUND.on ? 'Beep: on' : 'Beep: off';
+  b.classList.toggle('on', SOUND.on);
+  b.setAttribute('aria-pressed', String(SOUND.on));
+}
+function stopBeep() {
+  if (!SOUND.ring) return;
+  clearTimeout(SOUND.ring.timer);
+  try { SOUND.ring.out.disconnect(); } catch (e) {}           // cuts every tone still scheduled
+  SOUND.ring = null;
+  paintSound();
+}
+async function beep(seconds = 0) {                              // 0 = one short test beep; otherwise ring that long
   const ctx = audioCtx();
   if (!ctx) return false;
   if (ctx.state !== 'running') await Promise.race([ctx.resume().catch(() => {}), new Promise((ok) => setTimeout(ok, 500))]);
   if (ctx.state !== 'running') return false;
-  const t0 = ctx.currentTime + 0.05;
-  [[0, 880], [0.3, 880], [0.6, 1175]].forEach(([d, hz]) => {    // three short tones, the last one higher
-    const o = ctx.createOscillator(), g = ctx.createGain();
-    o.type = 'sine'; o.frequency.value = hz;
-    g.gain.setValueAtTime(0.0001, t0 + d);
-    g.gain.exponentialRampToValueAtTime(0.35, t0 + d + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + 0.25);
-    o.connect(g); g.connect(ctx.destination);
-    o.start(t0 + d); o.stop(t0 + d + 0.27);
-  });
+  stopBeep();
+  const out = ctx.createGain(); out.connect(ctx.destination);
+  const t0 = ctx.currentTime + 0.05, every = 1.2, reps = Math.max(1, Math.floor(seconds / every));
+  for (let r = 0; r < reps; r++) {
+    [[0, 880], [0.3, 880], [0.6, 1175]].forEach(([d, hz]) => {  // three short tones, the last one higher, every 1.2 s
+      const s = t0 + r * every + d, o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = hz;
+      g.gain.setValueAtTime(0.0001, s);
+      g.gain.exponentialRampToValueAtTime(0.35, s + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, s + 0.25);
+      o.connect(g); g.connect(out);
+      o.start(s); o.stop(s + 0.27);
+    });
+  }
+  if (seconds) { SOUND.ring = { out, timer: setTimeout(stopBeep, reps * every * 1000 + 300) }; paintSound(); }
   return true;
 }
 function newListAlert() {
@@ -848,22 +868,21 @@ function newListAlert() {
   SOUND.last = ST.generated;
   if (!ST.is_today || !ST.orders.length) return;
   toast(`New agent orders (${hm(ST.generated)}): ${ST.orders.map((o) => `${o.side} ${o.code.replace('.NS', '')}`).join(', ')}`, 'success');
-  if (SOUND.on) beep().then((ok) => { if (!ok) toast('The browser blocked the beep. Click anywhere on this page once and it will beep for the next list.', 'error'); });
+  if (SOUND.on) beep(RING_SECONDS).then((ok) => {
+    if (!ok) toast('The browser blocked the beep. Click anywhere on this page once and it will beep for the next list.', 'error');
+    else toast('Beeping for 1 minute. Press "Stop beep" or Esc to stop it.', 'info');
+  });
 }
 if (IS_AGENTS) {
   ['pointerdown', 'keydown'].forEach((ev) => document.addEventListener(ev, () => { if (SOUND.on) audioCtx(); }, true));
-  const paintSound = () => {
-    const b = $('soundBtn'); if (!b) return;
-    b.textContent = SOUND.on ? 'Beep: on' : 'Beep: off';
-    b.classList.toggle('on', SOUND.on);
-    b.setAttribute('aria-pressed', String(SOUND.on));
-  };
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') stopBeep(); });
   paintSound();
   if ($('soundBtn')) $('soundBtn').addEventListener('click', () => {
+    if (SOUND.ring) { stopBeep(); return; }                     // ringing: the button only stops it
     SOUND.on = !SOUND.on;
     try { localStorage.setItem('claudeAgents:sound', SOUND.on ? 'on' : 'off'); } catch (e) {}
     paintSound();
-    if (SOUND.on) beep();                                       // a test beep, and the click lets the browser play sound
+    if (SOUND.on) beep();                                       // a short test beep, and the click lets the browser play sound
   });
 }
 
